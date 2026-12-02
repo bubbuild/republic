@@ -5,12 +5,9 @@ from __future__ import annotations
 import asyncio
 import math
 import os
-import random
-import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
-from email.utils import parsedate_to_datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar
 
@@ -25,7 +22,7 @@ from republic.errors import (
     UnsupportedApiFormatError,
     UnsupportedFeatureError,
 )
-from republic.events import CallEvent, Completed, Retry
+from republic.events import CallEvent, Completed
 from republic.formats import _API_FORMATS, ApiFormatName
 from republic.formats._base import (
     ApiFormat,
@@ -45,7 +42,6 @@ if TYPE_CHECKING:
 DEFAULT_TIMEOUT = httpx2.Timeout(600, connect=10)
 
 _FormatT = TypeVar("_FormatT", bound=ApiFormat)
-_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -62,6 +58,13 @@ class Call:
 
     Errors are raised from the iteration.
     """
+    _open: Callable[[], AsyncGenerator[CallEvent, None]] | None = field(default=None, compare=False, repr=False)
+
+    def open(self) -> AsyncGenerator[CallEvent, None]:
+        """Open a fresh event stream for another attempt of the next layer in."""
+        if self._open is None:
+            raise RuntimeError("This Call cannot be opened more than once")
+        return self._open()
 
 
 Middleware: TypeAlias = Callable[[Call], AsyncGenerator[CallEvent, None]]
@@ -74,20 +77,82 @@ class HttpStream:
     headers: Mapping[str, str]
 
 
+def _wrap_layer(
+    middleware: Middleware,
+    provider: str,
+    operation: str,
+    model: str | None,
+    inner: Callable[[], AsyncGenerator[CallEvent, None]],
+) -> Callable[[], AsyncGenerator[CallEvent, None]]:
+    async def run() -> AsyncGenerator[CallEvent, None]:
+        events = inner()
+        gen = middleware(Call(provider, operation, model, events, _open=inner))
+        try:
+            async for event in gen:
+                yield event
+        finally:
+            try:
+                await gen.aclose()
+            finally:
+                await events.aclose()
+
+    return run
+
+
 class MiddlewareStack:
-    """A provider's middlewares and retry policy, shared by all of its calls."""
+    """A provider's middleware stack, shared by all of its calls."""
 
     def __init__(self, provider: Provider, middlewares: Sequence[Middleware]) -> None:
         self.provider = provider
         self.middlewares = tuple(middlewares)
 
+    def wrap_call(
+        self,
+        provider: str,
+        operation: str,
+        model: str | None,
+        source: Callable[[], AsyncGenerator[CallEvent, None]],
+    ) -> AsyncGenerator[CallEvent, None]:
+        """Wrap a restartable call factory through every middleware; the first is outermost.
+
+        Each layer receives a ``Call`` whose ``open()`` starts a fresh attempt of the
+        layers inside it. Closing the returned generator closes every active layer,
+        outermost first.
+        """
+        current = source
+        for middleware in reversed(self.middlewares):
+            current = _wrap_layer(middleware, provider, operation, model, current)
+        return current()
+
+    async def run_call(
+        self,
+        provider: str,
+        operation: str,
+        model: str | None,
+        source: Callable[[], AsyncGenerator[CallEvent, None]],
+    ) -> Any:
+        """Run a restartable call to the end and return the response of the last ``Completed`` event."""
+        completed: Completed[Any] | None = None
+        async with aclosing(self.wrap_call(provider, operation, model, source)) as events:
+            async for event in events:
+                if isinstance(event, Completed):
+                    completed = event
+        if completed is None:
+            raise RuntimeError("Middleware finished the call without a Completed event")
+        return completed.response
+
     async def wrap(self, call: Call) -> AsyncGenerator[CallEvent, None]:
-        """Pass the call's own events through every middleware; the first is outermost.
+        """Pass a call's events through every middleware; the first is outermost.
 
         Each middleware gets a copy of ``call`` whose ``events`` are those of the next
         layer in. Closing the returned generator closes every layer, outermost first,
         so each sees an early exit at its ``yield``.
         """
+        if call._open is not None:
+            async with aclosing(self.wrap_call(call.provider, call.operation, call.model, call._open)) as events:
+                async for event in events:
+                    yield event
+            return
         async with AsyncExitStack() as layers:
             events = call.events
             layers.push_async_callback(events.aclose)
@@ -107,40 +172,6 @@ class MiddlewareStack:
         if completed is None:
             raise RuntimeError("Middleware finished the call without a Completed event")
         return completed.response
-
-    async def retry(self, send: Callable[[], Awaitable[_T]]) -> AsyncGenerator[Retry | _T, None]:
-        """Yield a ``Retry`` before each wait, then the result of the first successful attempt.
-
-        ``send`` makes one attempt and raises ``APIStatusError`` for an error status.
-        Retry only the request, never replay a successful streaming response.
-        """
-        provider = self.provider
-        for attempt in range(provider.max_retries + 1):
-            try:
-                result = await send()
-            except httpx2.RequestError as exc:
-                retryable = isinstance(exc, (httpx2.TimeoutException, httpx2.NetworkError, httpx2.RemoteProtocolError))
-                if not retryable or attempt == provider.max_retries:
-                    raise _connection_error(exc) from exc
-                error: Exception = _connection_error(exc)
-                error.__cause__ = exc
-                headers: Mapping[str, str] = {}
-            except APIStatusError as exc:
-                if attempt == provider.max_retries or not (
-                    exc.status_code in {408, 409, 429} or exc.status_code >= 500
-                ):
-                    raise
-                error, headers = exc, exc.headers
-            else:
-                yield result
-                return
-            delay = _retry_after(headers)
-            if delay is None:
-                delay = min(provider.max_retry_delay, provider.retry_delay * 2 ** min(attempt, 30))
-                delay *= random.uniform(0.75, 1)  # noqa: S311 - retry jitter, not cryptography
-            delay = min(delay, provider.max_retry_delay)
-            yield Retry(error, attempt + 1, delay)
-            await asyncio.sleep(delay)
 
 
 class Provider:
@@ -204,7 +235,18 @@ class Provider:
         self.max_retries = max_retries
         self.retry_delay = retry_delay
         self.max_retry_delay = max_retry_delay
-        self._middleware_stack = MiddlewareStack(self, middlewares)
+        from republic.middlewares.retry import RetryMiddleware
+
+        effective_middlewares = list(middlewares)
+        if max_retries > 0 and not any(isinstance(m, RetryMiddleware) for m in effective_middlewares):
+            effective_middlewares.append(
+                RetryMiddleware(
+                    max_retries=max_retries,
+                    retry_delay=retry_delay,
+                    max_retry_delay=max_retry_delay,
+                )
+            )
+        self._middleware_stack = MiddlewareStack(self, effective_middlewares)
         self._http_client = http_client
         self._owns_http_client = http_client is None
         self._client_loop: asyncio.AbstractEventLoop | None = None
@@ -283,33 +325,36 @@ class Provider:
 
     async def list_models(self) -> list[ModelInfo]:
         """List the models the service offers to these credentials, following every page."""
-        return await self._middleware_stack.run(Call(self.name, "list_models", None, self._list_models()))
-
-    async def _list_models(self) -> AsyncGenerator[CallEvent, None]:
-        if self.MODELS_PATH is None:
-            raise UnsupportedFeatureError(f"Provider {self.name!r} cannot list models")
-        api_format = _API_FORMATS[self.api_format or self.SUPPORTED_API_FORMATS[0]]
-        headers = {**api_format.headers, **self.headers}
-        auth = httpx2.USE_CLIENT_DEFAULT if self.auth is None else self.auth
         models: list[ModelInfo] = []
-        params = self._models_params(None)
-        client = self._client()
+        params: dict[str, str] | None = self._models_params(None)
+        started = False
 
-        async def get(params: dict[str, str]) -> httpx2.Response:
-            response = await client.get(f"{self.api_base}{self.MODELS_PATH}", params=params, headers=headers, auth=auth)
-            if response.is_error:
-                raise APIStatusError(response.status_code, response.text, headers=response.headers)
-            return response
+        async def fetch() -> AsyncGenerator[CallEvent, None]:
+            nonlocal params, started
+            if self.MODELS_PATH is None:
+                raise UnsupportedFeatureError(f"Provider {self.name!r} cannot list models")
+            api_format = _API_FORMATS[self.api_format or self.SUPPORTED_API_FORMATS[0]]
+            headers = {**api_format.headers, **self.headers}
+            auth = httpx2.USE_CLIENT_DEFAULT if self.auth is None else self.auth
+            client = self._client()
+            if not started:
+                started = True
 
-        while params is not None:
-            async for response in self._middleware_stack.retry(lambda params=params: get(params)):
-                if isinstance(response, Retry):
-                    yield response
-                    continue
+            while params is not None:
+                try:
+                    response = await client.get(
+                        f"{self.api_base}{self.MODELS_PATH}", params=params, headers=headers, auth=auth
+                    )
+                except httpx2.RequestError as exc:
+                    raise _connection_error(exc) from exc
+                if response.is_error:
+                    raise APIStatusError(response.status_code, response.text, headers=response.headers)
                 data = response.json()
                 models.extend(self._parse_models(data))
                 params = self._models_params(data)
-        yield Completed(models)
+            yield Completed(models)
+
+        return await self._middleware_stack.run_call(self.name, "list_models", None, fetch)
 
     def _models_params(self, previous: Any) -> dict[str, str] | None:
         """Query parameters for the next page of models, or ``None`` when ``previous`` was the last.
@@ -364,7 +409,7 @@ class Provider:
             end_marker = "[DONE]" if api_format.name in {"chat", "responses"} else None
             yield HttpStream(_response_events(response, end_marker), dict(response.headers))
         except httpx2.RequestError as exc:
-            raise _connection_error(exc, headers=response.headers) from exc
+            raise _connection_error(exc, headers=response.headers, after_response=not response.is_error) from exc
         finally:
             await response.aclose()
 
@@ -398,32 +443,20 @@ class Provider:
             **content,
         )
         auth = httpx2.USE_CLIENT_DEFAULT if self.auth is None else self.auth
-        return await client.send(built, auth=auth, stream=stream)
-
-
-def _retry_after(headers: Mapping[str, str]) -> float | None:
-    """Accept Retry-After seconds or an HTTP date, and the millisecond variant."""
-    for name, divisor in (("retry-after-ms", 1000), ("retry-after", 1)):
-        if (value := headers.get(name)) is None:
-            continue
         try:
-            delay = float(value) / divisor
-        except ValueError:
-            if name != "retry-after":
-                continue
-            try:
-                delay = parsedate_to_datetime(value).timestamp() - time.time()
-            except (ValueError, TypeError, OverflowError):
-                continue
-        if math.isfinite(delay):
-            return max(0, delay)
-    return None
+            return await client.send(built, auth=auth, stream=stream)
+        except httpx2.RequestError as exc:
+            raise _connection_error(exc) from exc
 
 
-def _connection_error(exc: httpx2.RequestError, *, headers: Mapping[str, str] | None = None) -> APIConnectionError:
+def _connection_error(
+    exc: httpx2.RequestError, *, headers: Mapping[str, str] | None = None, after_response: bool = False
+) -> APIConnectionError:
     error_type = APITimeoutError if isinstance(exc, httpx2.TimeoutException) else APIConnectionError
     return error_type(
-        "Provider request timed out" if error_type is APITimeoutError else "Provider connection failed", headers=headers
+        "Provider request timed out" if error_type is APITimeoutError else "Provider connection failed",
+        headers=headers,
+        after_response=after_response,
     )
 
 
@@ -432,4 +465,4 @@ async def _response_events(response: httpx2.Response, end_marker: str | None) ->
         async for event in iter_events(response.aiter_lines(), end_marker=end_marker, yield_end_marker=True):
             yield event
     except httpx2.RequestError as exc:
-        raise _connection_error(exc, headers=response.headers) from exc
+        raise _connection_error(exc, headers=response.headers, after_response=True) from exc

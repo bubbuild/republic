@@ -148,7 +148,9 @@ async def log_calls(call: Call):
 model = republic.get_model("openai:gpt-6-sol", middlewares=[log_calls])
 ```
 
-`Call` carries the `provider` name, the `operation`, the `model` name and the `events` of the next middleware in, or of the call itself for the innermost one. Operations are `chat`, `stream`, `embed` (including batches), `generate`, `edit`, `decide` and `list_models`. Listing has `model=None`.
+`Call` carries the `provider` name, the `operation`, the `model` name, the `events` of the next middleware in (or of the call itself for the innermost one), and an `open()` method that starts a fresh attempt of the layers inside it. Operations are `chat`, `stream`, `embed` (including batches), `generate`, `edit`, `decide` and `list_models`. Listing has `model=None`.
+
+Built-in retries are implemented with `RetryMiddleware` as the default innermost layer when `max_retries > 0`. Include your own `RetryMiddleware` in `middlewares=` to customize or reorder retries, or set `max_retries=0` to replace it with a custom retry middleware that calls `call.open()`.
 
 Every call produces these events, in order:
 

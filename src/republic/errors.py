@@ -43,8 +43,9 @@ def request_id(headers: Mapping[str, str]) -> str | None:
 
 
 class _APIError(RepublicError):
-    def __init__(self, message: str, *, headers: Mapping[str, str] | None = None) -> None:
+    def __init__(self, message: str, *, headers: Mapping[str, str] | None = None, after_response: bool = False) -> None:
         super().__init__(message)
+        self._after_response = after_response
         self._set_headers(headers or {})
 
     def _set_headers(self, headers: Mapping[str, str]) -> None:
