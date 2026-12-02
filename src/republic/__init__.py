@@ -3,7 +3,7 @@
 Gateways, agent loops, and tool execution stay outside the package.
 """
 
-from republic import auth, decisions, errors, events, formats, history, providers, tools
+from republic import auth, decisions, errors, events, formats, history, middlewares, providers, tools
 from republic._content import (
     Audio,
     Document,
@@ -93,6 +93,7 @@ __all__ = [
     "get_provider",
     "history",
     "image",
+    "middlewares",
     "providers",
     "register_provider",
     "system",

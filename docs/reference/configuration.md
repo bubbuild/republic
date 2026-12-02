@@ -118,7 +118,7 @@ A timeout can occur after the service accepted a request. Retrying can therefore
 
 ## Middleware
 
-A middleware is an async generator function that receives a `Call`, iterates its `events`, and yields the events passed on. Pass them through `middlewares=` on a Provider or model factory. The first middleware is outermost.
+A middleware is an async generator function that receives a `Call`, iterates `call.stream()`, and yields the events passed on. Pass them through `middlewares=` on a Provider or model factory. The first middleware is outermost.
 
 ```python
 import logging
@@ -134,7 +134,7 @@ logger = logging.getLogger("myapp.calls")
 async def log_calls(call: Call):
     started = time.monotonic()
     try:
-        async for event in call.events:
+        async for event in call.stream():
             if isinstance(event, Retry):
                 logger.info("retry %s in %ss after %r", event.attempt, event.delay, event.error)
             elif isinstance(event, Completed):
@@ -148,7 +148,9 @@ async def log_calls(call: Call):
 model = republic.get_model("openai:gpt-6-sol", middlewares=[log_calls])
 ```
 
-`Call` carries the `provider` name, the `operation`, the `model` name and the `events` of the next middleware in, or of the call itself for the innermost one. Operations are `chat`, `stream`, `embed` (including batches), `generate`, `edit`, `decide` and `list_models`. Listing has `model=None`.
+`Call` carries the `provider` name, the `operation`, the `model` name, and a `stream()` method that opens a fresh attempt of the next middleware in (or of the call itself for the innermost one). Operations are `chat`, `stream`, `embed` (including batches), `generate`, `edit`, `decide` and `list_models`. Listing has `model=None`.
+
+Built-in retries are implemented with `RetryMiddleware` as the default innermost layer when `max_retries > 0`. Include your own `RetryMiddleware` in `middlewares=` to customize or reorder retries, or set `max_retries=0` to replace it with a custom retry middleware that calls `call.stream()` per attempt.
 
 Every call produces these events, in order:
 
@@ -160,9 +162,9 @@ Every call produces these events, in order:
 
 Errors are raised from the iteration, including `CancelledError`. A middleware error fails the call.
 
-Middleware may rewrite, drop or add events. The call returns the response of the last `Completed` that leaves the outermost middleware; history keeps the original. A non-stream call without one raises `RuntimeError`; a stream that ends without one sets no response, so `stream.response` raises `StreamNotFinishedError`. A middleware that yields its own `Completed` without iterating `call.events`, such as a cache, sends no request. Stream consumers never see `Retry` events.
+Middleware may rewrite, drop or add events. The call returns the response of the last `Completed` that leaves the outermost middleware; history keeps the original. A non-stream call without one raises `RuntimeError`; a stream that ends without one sets no response, so `stream.response` raises `StreamNotFinishedError`. A middleware that yields its own `Completed` without calling `call.stream()`, such as a cache, sends no request. Stream consumers never see `Retry` events.
 
-The request is not sent until a middleware first iterates `call.events`. Entering a stream's context opens it: middleware runs until the HTTP response is open and the first event has arrived. A stream closed before it finishes closes every middleware at its current `yield`, raising `GeneratorExit` there. Constructing a stream without entering it runs no middleware.
+The request is not sent until a middleware first iterates `call.stream()`. Entering a stream's context opens it: middleware runs until the HTTP response is open and the first event has arrived. A stream closed before it finishes closes every middleware at its current `yield`, raising `GeneratorExit` there. Constructing a stream without entering it runs no middleware.
 
 For a complete middleware, see [Limit concurrent calls](../guides/concurrency-limit.md).
 

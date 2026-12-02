@@ -1,0 +1,55 @@
+"""Internal helpers shared by Republic middlewares."""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Collection, Mapping
+from email.utils import parsedate_to_datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from republic.providers import Call
+
+__all__ = [
+    "applies_to",
+    "normalize_operations",
+    "parse_retry_after",
+]
+
+
+def normalize_operations(operations: Collection[str] | None) -> frozenset[str] | None:
+    """Normalize an optional collection of operation names, rejecting bare strings."""
+    if operations is None:
+        return None
+    if isinstance(operations, (str, bytes)):
+        raise TypeError("operations must be a collection of operation names, not a string")
+    return frozenset(operations)
+
+
+def applies_to(operations: frozenset[str] | None, call: Call) -> bool:
+    """Return True when a middleware configured for ``operations`` applies to ``call``."""
+    return operations is None or call.operation in operations
+
+
+def parse_retry_after(headers: Mapping[str, str], *, now: float | None = None) -> float | None:
+    """Parse ``Retry-After-Ms`` or ``Retry-After`` (seconds or HTTP-date) into a nonnegative delay."""
+    lowered = {key.lower(): raw.strip() for key, raw in headers.items()}
+    for name, divisor in (("retry-after-ms", 1000.0), ("retry-after", 1.0)):
+        value = lowered.get(name)
+        if not value:
+            continue
+        try:
+            seconds = float(value) / divisor
+        except ValueError:
+            if name != "retry-after":
+                continue
+            try:
+                retry_at = parsedate_to_datetime(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            current = time.time() if now is None else now
+            return max(0.0, retry_at.timestamp() - current)
+        if math.isfinite(seconds):
+            return max(0.0, seconds)
+    return None

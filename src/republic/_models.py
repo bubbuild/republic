@@ -78,8 +78,15 @@ class ChatModel:
         the parsed result is ``response.output``. See :class:`ChatOptions` for
         the other options.
         """
-        events = self._chat(prompt, output_schema, ChatOptions(**options))
-        return await self.provider._middleware_stack.run(Call(self.provider.name, "chat", self.name, events))
+        chat_options = ChatOptions(**options)
+        return await self.provider._middleware_stack.run(
+            Call(
+                self.provider.name,
+                "chat",
+                self.name,
+                lambda: self._chat(prompt, output_schema, chat_options),
+            )
+        )
 
     async def _chat(
         self, prompt: Input, output_schema: type[Any] | None, options: ChatOptions
@@ -90,18 +97,13 @@ class ChatModel:
         request = self.provider._prepare_request(
             self.api_format, chat_request, self.api_format.chat_request(chat_request, stream=False)
         )
-        async for response in self.provider._middleware_stack.retry(
-            lambda: self.provider._post(self.api_format, request)
-        ):
-            if isinstance(response, Retry):
-                yield response
-                continue
-            with _response_errors(response.headers):
-                builder = ResponseBuilder()
-                for delta in self.api_format.parse_chat(response.json()):
-                    builder.add(delta)
-                result = await self._finish(new_messages, builder, adapter, headers=response.headers)
-            yield Completed(result)
+        response = await self.provider._post(self.api_format, request)
+        with _response_errors(response.headers):
+            builder = ResponseBuilder()
+            for delta in self.api_format.parse_chat(response.json()):
+                builder.add(delta)
+            result = await self._finish(new_messages, builder, adapter, headers=response.headers)
+        yield Completed(result)
 
     @overload
     def stream(self, prompt: Input, *, output_schema: None = None, **options: Unpack[ChatOptions]) -> Stream[None]: ...
@@ -177,7 +179,7 @@ class Stream(Generic[OutputT]):
     async def __aenter__(self) -> Self:
         provider = self._model.provider
         self._events = provider._middleware_stack.wrap(
-            Call(provider.name, self._operation, self._model.name, self._source())
+            Call(provider.name, self._operation, self._model.name, self._source)
         )
         try:
             # Open the HTTP stream now, so its headers are available once entered.
@@ -223,27 +225,22 @@ class Stream(Generic[OutputT]):
             api_format, chat_request, api_format.chat_request(chat_request, stream=True)
         )
         async with AsyncExitStack() as http:
-            async for item in model.provider._middleware_stack.retry(
-                lambda: http.enter_async_context(model.provider._stream(api_format, request))
-            ):
-                if isinstance(item, Retry):
-                    yield item
-                    continue
-                self.headers = item.headers
-                self.request_id = request_id(self.headers)
-                self._opened = True
-                parser = api_format.stream_parser()
-                builder = ResponseBuilder()
-                with _response_errors(self.headers):
-                    async for event in item.events:
-                        for delta in parser.feed(event.event, event.data):
-                            for public_event in builder.add(delta):
-                                yield public_event
-                    parser.finish()
-                    for public_event in builder.release_tool_calls():
-                        yield public_event
-                    response = await model._finish(self._new_messages, builder, self._adapter, headers=self.headers)
-                yield Completed(response)
+            item = await http.enter_async_context(model.provider._stream(api_format, request))
+            self.headers = item.headers
+            self.request_id = request_id(self.headers)
+            self._opened = True
+            parser = api_format.stream_parser()
+            builder = ResponseBuilder()
+            with _response_errors(self.headers):
+                async for event in item.events:
+                    for delta in parser.feed(event.event, event.data):
+                        for public_event in builder.add(delta):
+                            yield public_event
+                parser.finish()
+                for public_event in builder.release_tool_calls():
+                    yield public_event
+                response = await model._finish(self._new_messages, builder, self._adapter, headers=self.headers)
+            yield Completed(response)
 
     @property
     def response(self) -> Response[OutputT]:
@@ -398,17 +395,14 @@ async def _post(
 
     async def events() -> AsyncGenerator[CallEvent, None]:
         http_request = request()
-        async for response in provider._middleware_stack.retry(lambda: provider._post(api_format, http_request)):
-            if isinstance(response, Retry):
-                yield response
-                continue
-            with _response_errors(response.headers):
-                result = replace(
-                    parse(response.json()), headers=dict(response.headers), request_id=request_id(response.headers)
-                )
-            yield Completed(result)
+        response = await provider._post(api_format, http_request)
+        with _response_errors(response.headers):
+            result = replace(
+                parse(response.json()), headers=dict(response.headers), request_id=request_id(response.headers)
+            )
+        yield Completed(result)
 
-    return await provider._middleware_stack.run(Call(provider.name, operation, model, events()))
+    return await provider._middleware_stack.run(Call(provider.name, operation, model, events))
 
 
 @contextmanager

@@ -31,7 +31,7 @@ class Recording:
         self.calls.append(call)
         response = None
         try:
-            async for event in call.events:
+            async for event in call.stream():
                 await asyncio.sleep(0)
                 self.events.append(event)
                 if isinstance(event, Completed):
@@ -176,7 +176,7 @@ async def test_middlewares_wrap_in_order(streaming: bool, fail: bool) -> None:
         async def middleware(call: Call) -> AsyncGenerator[CallEvent, None]:
             trace.append(f"{name} start")
             try:
-                async for event in call.events:
+                async for event in call.stream():
                     trace.append(f"{name} {type(event).__name__}")
                     yield event
             except republic.errors.APIStatusError:
@@ -204,7 +204,7 @@ async def test_middlewares_wrap_in_order(streaming: bool, fail: bool) -> None:
 
 async def test_middleware_rewrites_and_drops_stream_events(service: FakeService) -> None:
     async def shout(call: Call) -> AsyncGenerator[CallEvent, None]:
-        async for event in call.events:
+        async for event in call.stream():
             if isinstance(event, TextDelta):
                 yield TextDelta(event.chunk.upper())
             elif not isinstance(event, republic.events.UsageDelta):
@@ -222,7 +222,7 @@ async def test_middleware_rewrites_and_drops_stream_events(service: FakeService)
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_middleware_replaces_the_response(streaming: bool) -> None:
     async def rewrite(call: Call) -> AsyncGenerator[CallEvent, None]:
-        async for event in call.events:
+        async for event in call.stream():
             if isinstance(event, Completed):
                 yield Completed(replace(event.response, message=republic.assistant("rewritten")))
             else:
@@ -259,7 +259,7 @@ async def test_middleware_failure_fails_the_call(streaming: bool, phase: str) ->
     async def broken(call: Call) -> AsyncGenerator[CallEvent, None]:
         if phase == "start":
             raise failure
-        async for event in call.events:
+        async for event in call.stream():
             yield event
         raise failure
 
@@ -283,7 +283,7 @@ async def test_middleware_failure_fails_the_call(streaming: bool, phase: str) ->
 async def test_call_needs_a_completed_event() -> None:
     async def swallow(call: Call) -> AsyncGenerator[CallEvent, None]:
         try:
-            async for event in call.events:
+            async for event in call.stream():
                 yield event
         except republic.errors.APIStatusError:
             return

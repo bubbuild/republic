@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
+import time
 from collections.abc import AsyncIterator
 from email.utils import formatdate
 from typing import Any
@@ -13,7 +15,6 @@ import pytest
 import republic
 from republic.formats import ApiFormatName
 from republic.history import InMemoryHistory
-from republic.providers import base
 
 CHAT_REPLY = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
 HEADERS = {"X-Request-ID": "req_1", "Retry-After": "3"}
@@ -27,8 +28,8 @@ def sse(events: list[Any], *, headers: dict[str, str] | None = None) -> httpx2.R
 @pytest.fixture
 def sleep(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     sleep = AsyncMock()
-    monkeypatch.setattr(base.asyncio, "sleep", sleep)
-    monkeypatch.setattr(base.random, "uniform", lambda low, high: 1)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(random, "uniform", lambda low, high: 1)
     return sleep
 
 
@@ -110,7 +111,7 @@ async def test_exhausted_retries_keep_last_response(max_retries: int, sleep: Asy
 async def test_retry_after_formats(
     headers: dict[str, str], expected: float, sleep: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(base.time, "time", lambda: 1000)
+    monkeypatch.setattr(time, "time", lambda: 1000)
     responses = [httpx2.Response(429, headers=headers), httpx2.Response(200, json=CHAT_REPLY)]
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda request: responses.pop(0))) as client:
         await republic.get_model("openai:test", api_format="chat", http_client=client).chat("Hi")
@@ -160,19 +161,30 @@ async def test_model_listing_retries_each_page(sleep: AsyncMock) -> None:
         httpx2.Response(503),
         httpx2.Response(200, json={"data": [{"id": "one"}], "has_more": True, "last_id": "one"}),
         httpx2.Response(429),
-        httpx2.Response(200, json={"data": [{"id": "two"}]}),
+        httpx2.Response(200, json={"data": [{"id": "two"}], "has_more": True, "last_id": "two"}),
+        httpx2.Response(503),
+        httpx2.Response(200, json={"data": [{"id": "three"}]}),
     ]
     requests = []
+    retries: list[republic.events.Retry] = []
+
+    async def observe(call: republic.providers.Call):
+        async for event in call.stream():
+            if isinstance(event, republic.events.Retry):
+                retries.append(event)
+            yield event
 
     def handle(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         return responses.pop(0)
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
-        models = await republic.get_provider("anthropic", http_client=client).list_models()
-    assert [model.id for model in models] == ["one", "two"]
+        models = await republic.get_provider("anthropic", http_client=client, middlewares=[observe]).list_models()
+    assert [model.id for model in models] == ["one", "two", "three"]
     assert requests[2].url.params["after_id"] == requests[3].url.params["after_id"] == "one"
-    assert sleep.await_count == 2
+    assert requests[4].url.params["after_id"] == requests[5].url.params["after_id"] == "two"
+    assert [retry.attempt for retry in retries] == [1, 1, 1]
+    assert [call.args[0] for call in sleep.await_args_list] == [0.5, 0.5, 0.5]
 
 
 @pytest.mark.parametrize("kind", ["chat", "embedding", "decision"])
