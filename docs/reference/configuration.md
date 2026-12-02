@@ -168,6 +168,8 @@ The request is not sent until a middleware first iterates `call.stream()`. Enter
 
 For a complete middleware, see [Limit concurrent calls](../guides/concurrency-limit.md).
 
+`republic.middlewares.RateLimitMiddleware(max_rate, time_period=60.0, ...)` (optional extra `republic[rate-limit]`) paces calls and coordinates shared HTTP `429` cooldowns via `Retry-After`, raising `RateLimitError` when capacity or cooldown cannot be satisfied.
+
 ## Response diagnostics
 
 Chat, embedding and decision responses expose `request_id` and `headers`. Header names are lowercase. The request ID comes from `x-request-id`, `request-id` or `x-goog-request-id`, when present, and is separate from the generated response's `id`.

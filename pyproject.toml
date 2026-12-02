@@ -36,6 +36,9 @@ Issues = "https://github.com/bubbuild/republic/issues"
 image = [
     "pillow>=13.0.0",
 ]
+rate-limit = [
+    "aiolimiter>=1.2.1",
+]
 
 [dependency-groups]
 docs = [
@@ -50,6 +53,7 @@ dev = [
     "pytest-asyncio>=1.3.0",
     "prek>=0.3.2",
     "pillow>=13.0.0",
+    "aiolimiter>=1.2.1",
 ]
 
 [build-system]
