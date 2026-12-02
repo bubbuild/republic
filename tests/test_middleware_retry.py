@@ -12,7 +12,7 @@ import pytest
 import republic
 from republic.errors import APIResponseError, APIStatusError, APITimeoutError
 from republic.events import CallEvent, Completed, Retry, TextDelta
-from republic.middlewares import ALL_MIDDLEWARES, RetryMiddleware, get_middleware
+from republic.middlewares import RetryMiddleware
 from republic.providers import Call
 from tests.test_http_reliability import sse
 
@@ -23,13 +23,6 @@ def _reply(text: str = "ok", *, streaming: bool = False) -> httpx2.Response:
     return httpx2.Response(200, json={"choices": [{"message": {"content": text}}]})
 
 
-def test_registry_exports_retry_middleware() -> None:
-    assert RetryMiddleware in ALL_MIDDLEWARES
-    assert get_middleware("retry") is RetryMiddleware
-    with pytest.raises(ValueError, match="Allowed middlewares:"):
-        get_middleware("unknown")
-
-
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
@@ -38,11 +31,11 @@ def test_registry_exports_retry_middleware() -> None:
         ({"retry_delay": -0.1}, "Retry delays"),
         ({"retry_delay": float("nan")}, "Retry delays"),
         ({"max_retry_delay": float("inf")}, "Retry delays"),
-        ({"max_retry_delay": False}, "Retry delays"),
+        ({"operations": "chat"}, "operations"),
     ],
 )
 def test_validation_rejects_invalid_arguments(kwargs: dict[str, Any], match: str) -> None:
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises((TypeError, ValueError), match=match):
         RetryMiddleware(**kwargs)
 
 

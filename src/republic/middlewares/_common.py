@@ -1,84 +1,35 @@
-"""Internal helpers and local rejection errors for built-in Republic middlewares."""
+"""Internal helpers shared by Republic middlewares."""
 
 from __future__ import annotations
 
-import importlib
 import math
 import time
 from collections.abc import Collection, Mapping
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import TYPE_CHECKING
 
-from republic.errors import RepublicError
-from republic.events import CallEvent, Retry, UsageDelta
-from republic.providers import Call
+if TYPE_CHECKING:
+    from republic.providers import Call
 
 __all__ = [
-    "CircuitBreakerOpenError",
-    "ConcurrencyLimitError",
-    "MiddlewareError",
-    "RateLimitError",
-    "ReplayError",
     "applies_to",
-    "is_output_event",
     "normalize_operations",
     "parse_retry_after",
-    "require_extra",
 ]
 
 
-class MiddlewareError(RepublicError):
-    """Base class for local rejections raised by a middleware."""
-
-
-class ConcurrencyLimitError(MiddlewareError):
-    """Raised when a concurrency limiter rejects a call due to queue limit or timeout."""
-
-
-class RateLimitError(MiddlewareError):
-    """Raised when a rate limiter or shared cooldown rejects a call."""
-
-    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
-
-
-class CircuitBreakerOpenError(MiddlewareError):
-    """Raised when a circuit breaker is open and fast-failing calls."""
-
-    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
-
-
-class ReplayError(MiddlewareError):
-    """Raised when a replay middleware cannot match or decode a recorded call."""
-
-
 def normalize_operations(operations: Collection[str] | None) -> frozenset[str] | None:
-    """Normalize an optional collection of operation names into an immutable set."""
-    return frozenset(operations) if operations is not None else None
+    """Normalize an optional collection of operation names, rejecting bare strings."""
+    if operations is None:
+        return None
+    if isinstance(operations, (str, bytes)):
+        raise TypeError("operations must be a collection of operation names, not a string")
+    return frozenset(operations)
 
 
 def applies_to(operations: frozenset[str] | None, call: Call) -> bool:
     """Return True when a middleware configured for ``operations`` applies to ``call``."""
     return operations is None or call.operation in operations
-
-
-def is_output_event(event: CallEvent) -> bool:
-    """Return True for meaningful model output or completion events, ignoring retries and usage-only updates."""
-    return not isinstance(event, (Retry, UsageDelta))
-
-
-def require_extra(module_name: str, extra: str, *, feature: str | None = None) -> Any:
-    """Lazily import an optional dependency or raise an actionable ImportError."""
-    try:
-        return importlib.import_module(module_name)
-    except ImportError as exc:
-        target = feature or module_name
-        raise ImportError(
-            f"{target} requires the {extra!r} optional dependency. Install it with: pip install 'republic[{extra}]'"
-        ) from exc
 
 
 def parse_retry_after(headers: Mapping[str, str], *, now: float | None = None) -> float | None:
