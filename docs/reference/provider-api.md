@@ -30,6 +30,37 @@ A clean EOF alone does not complete a stream. Chat Completions requires `[DONE]`
 
 If the stream ends without its completion signal, Republic raises `errors.StreamIncompleteError`, emits no `Completed` event and writes no conversation history. Any partial events already yielded remain available to the caller, but `stream.response` stays unavailable. Transport failures and provider error events also leave history unchanged. Custom `StreamParser` implementations must set `self.completed = True` on their terminal event, or override `finish()` to validate completion according to their protocol.
 
+### Requesting a service tier
+
+Pass `service_tier` to `chat()` or `stream()` to request a processing tier for one call:
+
+```python
+response = await model.chat("Summarize this report.", service_tier="priority")
+```
+
+`republic.ServiceTier` describes a latency and pricing hint, not a guarantee. The service determines availability for a given model and account.
+
+| Value | Meaning |
+| --- | --- |
+| `"auto"` | Explicitly let the service choose a tier, for example from project or deployment settings. |
+| `"default"` | Send no tier override, the same as omitting the option or passing `None`. |
+| `"flex"` | Request lower-cost processing that can be slower or have less available capacity. |
+| `"priority"` | Request lower-latency processing, typically at a higher price. |
+| `"ultrafast"` | Request a tier faster than Priority where offered; the service may fall back. |
+
+Republic sends the following values as top-level `service_tier`. Other provider, format, and value combinations are silently ignored.
+
+| Provider | Chat API formats | Forwarded values |
+| --- | --- | --- |
+| `openai`, `azure-openai` | `chat`, `responses` | `auto`, `flex`, `priority` |
+| `codex` | `responses` | `flex`, `priority`, `ultrafast` |
+| `magpie`, `openrouter` | `chat`, `responses` | `auto`, `flex`, `priority`, `ultrafast` |
+| `anthropic` | `messages` | `auto` |
+
+An explicit `extra_body["service_tier"]` always wins, including on endpoints such as `OpenAICompatible` that do not map the hint.
+
+Magpie uses `service_tier` for Chat Completions and Responses but not to route Messages requests. Anthropic's `standard_only` and its separate Fast Mode (`speed: "fast"`) are native controls you can pass via `extra_body`; Republic does not translate `priority` or `ultrafast` to Fast Mode.
+
 ### Initialization
 
 ```python

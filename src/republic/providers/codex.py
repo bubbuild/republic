@@ -182,6 +182,8 @@ class Codex(Provider):
         body.update(stream=True, store=False)
         body.setdefault("instructions", "You are Codex.")
         body["include"] = list(dict.fromkeys([*body.get("include", []), "reasoning.encrypted_content"]))
+        if (tier := chat_request.options.get("service_tier")) in ("priority", "ultrafast", "flex"):
+            body.setdefault("service_tier", tier)
         headers = dict(http_request.headers)
         if session_id := chat_request.options.get("session_id"):
             headers.setdefault("session-id", session_id)

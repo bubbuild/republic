@@ -19,18 +19,18 @@ class OpenAI(Provider):
     ) -> HttpRequest:
         if api_format.name not in {"chat", "responses"}:
             return http_request
+        body = http_request.body
+        fields = {}
+        tier = chat_request.options.get("service_tier")
+        if tier in ("auto", "flex", "priority") and "service_tier" not in body:
+            fields["service_tier"] = tier
         retention = chat_request.options.get("cache_retention")
-        if retention == "none":
-            return http_request
-        body = dict(http_request.body)
-        changed = False
-        if (session_id := chat_request.options.get("session_id")) and "prompt_cache_key" not in body:
-            body["prompt_cache_key"] = session_id
-            changed = True
+        session_id = chat_request.options.get("session_id")
+        if retention != "none" and session_id and "prompt_cache_key" not in body:
+            fields["prompt_cache_key"] = session_id
         if retention == "long" and "prompt_cache_retention" not in body:
-            body["prompt_cache_retention"] = "24h"
-            changed = True
-        return replace(http_request, body=body) if changed else http_request
+            fields["prompt_cache_retention"] = "24h"
+        return replace(http_request, body={**body, **fields}) if fields else http_request
 
 
 class OpenAICompatible(OpenAI):
@@ -43,7 +43,7 @@ class OpenAICompatible(OpenAI):
     def _prepare_request(
         self, api_format: ApiFormat, chat_request: ChatRequest, http_request: HttpRequest
     ) -> HttpRequest:
-        # Generic OpenAI-compatible servers may reject OpenAI-specific prompt cache fields.
+        # Generic OpenAI-compatible servers may reject OpenAI's cache and service tier fields.
         return http_request
 
     def select_api_format(self, format_kind: type[_FormatT], model: str) -> _FormatT:

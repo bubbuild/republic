@@ -17,15 +17,16 @@ class Magpie(Provider):
     def _prepare_request(
         self, api_format: ApiFormat, chat_request: ChatRequest, http_request: HttpRequest
     ) -> HttpRequest:
-        session_id = chat_request.options.get("session_id")
-        if not session_id:
-            return http_request
-        headers = {**http_request.headers, "x-session-id": session_id}
+        headers = http_request.headers
+        if session_id := chat_request.options.get("session_id"):
+            headers = {**headers, "x-session-id": session_id}
         body = http_request.body
-        if (
-            api_format.name in {"chat", "responses"}
-            and chat_request.options.get("cache_retention") != "none"
-            and "prompt_cache_key" not in body
-        ):
-            body = {**body, "prompt_cache_key": session_id}
+        if api_format.name in {"chat", "responses"}:
+            tier = chat_request.options.get("service_tier")
+            if tier in ("auto", "flex", "priority", "ultrafast") and "service_tier" not in body:
+                body = {**body, "service_tier": tier}
+            if session_id and chat_request.options.get("cache_retention") != "none" and "prompt_cache_key" not in body:
+                body = {**body, "prompt_cache_key": session_id}
+        if headers is http_request.headers and body is http_request.body:
+            return http_request
         return replace(http_request, headers=headers, body=body)

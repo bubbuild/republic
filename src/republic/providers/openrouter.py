@@ -108,12 +108,16 @@ class OpenRouter(Provider):
         if session_id := chat_request.options.get("session_id"):
             headers = {**headers, "x-session-id": session_id}
         body = http_request.body
-        if api_format.name in {"chat", "responses"} and "cache_control" not in body:
-            retention = chat_request.options.get("cache_retention")
-            if retention == "short":
-                body = {**body, "cache_control": {"type": "ephemeral"}}
-            elif retention == "long":
-                body = {**body, "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+        if api_format.name in {"chat", "responses"}:
+            tier = chat_request.options.get("service_tier")
+            if tier in ("auto", "flex", "priority", "ultrafast") and "service_tier" not in body:
+                body = {**body, "service_tier": tier}
+            if "cache_control" not in body:
+                retention = chat_request.options.get("cache_retention")
+                if retention == "short":
+                    body = {**body, "cache_control": {"type": "ephemeral"}}
+                elif retention == "long":
+                    body = {**body, "cache_control": {"type": "ephemeral", "ttl": "1h"}}
         if headers is http_request.headers and body is http_request.body:
             return http_request
         return replace(http_request, headers=headers, body=body)
