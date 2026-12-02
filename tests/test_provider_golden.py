@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Unpack
 import pytest
 
 import republic
-from republic.events import Completed, Event, ReasoningDelta, TextDelta, ToolCallReady, UsageDelta
+from republic.events import Completed, Event, ReasoningDelta, TextDelta, ToolCallDelta, ToolCallReady, UsageDelta
 from republic.formats import ApiFormatName
 from tests.conftest import FakeService
 
@@ -699,6 +700,148 @@ async def test_openrouter_streams_reasoning_and_final_usage(service: FakeService
     assert response.reasoning.startswith("First, the core policies")
     assert response.token_usage == republic.TokenUsage(
         input_tokens=165, output_tokens=167, reasoning_tokens=165, cached_tokens=164
+    )
+
+
+async def test_reqllm_openai_responses_tool_round_trip(service: FakeService) -> None:
+    load_case(service, "reqllm_openai_responses_tool")
+    model = republic.get_model(
+        "openai:gpt-6-luna", api_key="test-key", api_format="responses", http_client=service.client()
+    )
+    prompt = [republic.user("Call billing_echo with value OK. After receiving the result, reply OK only.")]
+    tool = republic.Tool(
+        "billing_echo",
+        "Return the supplied test value locally.",
+        {
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+            "additionalProperties": False,
+        },
+    )
+    options = {"include": ["reasoning.encrypted_content"], "service_tier": "default"}
+    first, events = await respond(
+        model,
+        prompt,
+        streaming=True,
+        tools=[tool],
+        tool_choice=tool,
+        reasoning_effort="none",
+        max_tokens=512,
+        extra_body=options,
+    )
+
+    assert first.id == "resp_0be6292cafc1530d006ac840103c1887d18cf5d7bdd2855c5f"
+    assert first.model == "gpt-6-luna"
+    assert first.finish_reason == "tool_calls"
+    assert first.text == first.reasoning == ""
+    assert first.token_usage == republic.TokenUsage(input_tokens=59, output_tokens=18)
+    (call,) = first.tool_calls
+    assert (call.id, call.name, call.args) == ("call_BDGUQSTFJSAGBweIfc9b1Po1", "billing_echo", {"value": "OK"})
+    assert [event for event in events if isinstance(event, ToolCallDelta)] == [
+        ToolCallDelta(call.id, call.name, fragment) for fragment in ('{"', "value", '":"', "OK", '"}')
+    ]
+
+    second, _ = await respond(
+        model,
+        [*prompt, first.message, republic.tool(call, "OK")],
+        streaming=True,
+        tools=[tool],
+        tool_choice="none",
+        reasoning_effort="none",
+        max_tokens=512,
+        extra_body={**options, "previous_response_id": first.id, "store": True},
+    )
+    assert second.id == "resp_0be6292cafc1530d006ac84011aa8487d1b5498d164e3864f0"
+    assert second.model == "gpt-6-luna"
+    assert second.finish_reason == "stop"
+    assert second.text == "OK"
+    assert second.reasoning == ""
+    assert not second.tool_calls
+    assert second.token_usage == republic.TokenUsage(input_tokens=129, output_tokens=5)
+    assert [str(request.url) for request in service.requests] == ["https://api.openai.com/v1/responses"] * 2
+    assert service.body(0)["tool_choice"] == {"type": "function", "name": "billing_echo"}
+    body = service.body(1)
+    assert body["model"] == "gpt-6-luna"
+    assert body["stream"] is True
+    assert body["previous_response_id"] == first.id
+    assert body["store"] is True
+    assert body["tool_choice"] == "none"
+    assert body["input"] == [
+        {"role": "user", "content": [{"type": "input_text", "text": prompt[0].text}]},
+        {"type": "function_call", "call_id": call.id, "name": "billing_echo", "arguments": '{"value":"OK"}'},
+        {"type": "function_call_output", "call_id": call.id, "output": "OK"},
+    ]
+
+
+async def test_reqllm_anthropic_streaming_cold_and_warm_cache(service: FakeService) -> None:
+    load_case(service, "reqllm_anthropic_cache_1h")
+    model = republic.get_model("anthropic:claude-haiku-4-5-20251001", api_key="test-key", http_client=service.client())
+    prompt = [republic.system("Shared billing-test prefix."), republic.user("Reply with OK only.")]
+
+    for response_id, expected_usage in (
+        ("msg_011CfqqSJEvzfYMuLg24GPGT", republic.TokenUsage(16533, 4, cache_write_tokens=16522)),
+        ("msg_011CfqqSMFWRs5w9W7pBuLBp", republic.TokenUsage(16533, 4, cached_tokens=16522)),
+    ):
+        response, _ = await respond(model, prompt, streaming=True, max_tokens=512, cache_retention="long")
+        assert response.id == response_id
+        assert response.model == "claude-haiku-4-5-20251001"
+        assert response.finish_reason == "stop"
+        assert response.text == "OK"
+        assert response.reasoning == ""
+        assert not response.tool_calls
+        assert response.token_usage == expected_usage
+
+    assert [str(request.url) for request in service.requests] == ["https://api.anthropic.com/v1/messages"] * 2
+    assert service.body(0) == service.body(1)
+    assert service.body()["stream"] is True
+    assert service.body()["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+
+async def test_reqllm_gemini_streaming_preserves_text_thought_signature(service: FakeService) -> None:
+    load_case(service, "reqllm_gemini_thought_signature")
+    model = republic.get_model("google:gemini-3.5-flash", api_key="test-key", http_client=service.client())
+    prompt = [
+        republic.system("You are a helpful, creative assistant."),
+        republic.user("Say hello in one short, imaginative sentence."),
+    ]
+    response, events = await respond(model, prompt, streaming=True, include_reasoning=True, reasoning_effort="low")
+
+    assert response.id == "MhEaaoeuGbCY9MoP4d6FgQ8"
+    assert response.model == "gemini-3.5-flash"
+    assert response.finish_reason == "stop"
+    assert not response.tool_calls
+    assert response.text == "A warm hello, carried to you on the whisper of a shooting star."
+    assert response.reasoning == (
+        "**Initiating Greetings Processing**\n\n"
+        "I've initiated the greeting process. The request involves a single, imaginative sentence. "
+        "My current concept leans toward a space/cosmic theme, thinking of starting the sentence with "
+        '"Greetings from a distant..." to fit the request.\n\n\n'
+    )
+    assert response.token_usage == republic.TokenUsage(input_tokens=18, output_tokens=423, reasoning_tokens=408)
+    assert [event.usage for event in events if isinstance(event, UsageDelta)] == [
+        republic.TokenUsage(input_tokens=18),
+        republic.TokenUsage(output_tokens=421, reasoning_tokens=408),
+        republic.TokenUsage(output_tokens=2),
+    ]
+    assert str(service.requests[0].url) == (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse"
+    )
+    assert service.body(0)["generationConfig"]["thinkingConfig"] == {"includeThoughts": True, "thinkingLevel": "low"}
+
+    # The source has no recorded follow-up; a local stub lets us inspect the outbound round-trip.
+    service.reply_json({"candidates": [{"content": {"parts": [{"text": "Hello again."}]}, "finishReason": "STOP"}]})
+    await model.chat([*prompt, response.message, republic.user("Say hello again.")])
+    assert service.body(1)["contents"][1]["role"] == "model"
+    *text_parts, signature_part = service.body(1)["contents"][1]["parts"]
+    assert text_parts == [
+        {"text": "A warm hello, carried to you on the whisper of a shooting"},
+        {"text": " star."},
+    ]
+    signature = signature_part["thoughtSignature"]
+    assert signature_part == {"text": "", "thoughtSignature": signature}
+    assert hashlib.sha256(signature.encode()).hexdigest() == (
+        "3a146f33ce1a1ee336e9e366d68137a8bacd4a92883bc53299ddd58542c452f8"
     )
 
 
