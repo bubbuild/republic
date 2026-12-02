@@ -24,6 +24,8 @@ class AzureOpenAI(OpenAI):
 
     name = "azure-openai"
     DEFAULT_API_BASE = ""
+    # Azure documents Flex and Priority, but not Ultrafast.
+    _SUPPORTS_ULTRAFAST_RESPONSES = False
 
     def __init__(self, *, resource: str | None = None, **options: Unpack[ProviderOptions]) -> None:
         if resource and not options.get("api_base"):

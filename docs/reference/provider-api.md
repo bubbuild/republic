@@ -52,9 +52,12 @@ Republic sends the following values as top-level `service_tier`. Other provider,
 
 | Provider | Chat API formats | Forwarded values |
 | --- | --- | --- |
-| `openai`, `azure-openai` | `chat`, `responses` | `auto`, `flex`, `priority` |
+| `openai` | `chat` | `auto`, `flex`, `priority` |
+| `openai` | `responses` | `auto`, `flex`, `priority`, `ultrafast` |
+| `azure-openai` | `chat`, `responses` | `auto`, `flex`, `priority` |
 | `codex` | `responses` | `flex`, `priority`, `ultrafast` |
 | `magpie`, `openrouter` | `chat`, `responses` | `auto`, `flex`, `priority`, `ultrafast` |
+| `openrouter` | `messages` | `flex`, `priority`, `ultrafast` |
 | `anthropic` | `messages` | `auto` |
 
 An explicit `extra_body["service_tier"]` always wins, including on endpoints such as `OpenAICompatible` that do not map the hint.

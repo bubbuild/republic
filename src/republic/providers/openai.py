@@ -13,6 +13,7 @@ class OpenAI(Provider):
     name = "openai"
     DEFAULT_API_BASE = "https://api.openai.com/v1"
     SUPPORTED_API_FORMATS = ("responses", "chat", "embeddings", "images")
+    _SUPPORTS_ULTRAFAST_RESPONSES: ClassVar[bool] = True
 
     def _prepare_request(
         self, api_format: ApiFormat, chat_request: ChatRequest, http_request: HttpRequest
@@ -22,7 +23,10 @@ class OpenAI(Provider):
         body = http_request.body
         fields = {}
         tier = chat_request.options.get("service_tier")
-        if tier in ("auto", "flex", "priority") and "service_tier" not in body:
+        can_use_ultrafast = api_format.name == "responses" and self._SUPPORTS_ULTRAFAST_RESPONSES
+        if "service_tier" not in body and (
+            tier in ("auto", "flex", "priority") or (tier == "ultrafast" and can_use_ultrafast)
+        ):
             fields["service_tier"] = tier
         retention = chat_request.options.get("cache_retention")
         session_id = chat_request.options.get("session_id")

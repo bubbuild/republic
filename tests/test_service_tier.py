@@ -46,7 +46,7 @@ def make_model(service: FakeService, provider: type[Provider], api_format: ApiFo
     [
         (Codex, "responses", ("flex", "priority", "ultrafast")),
         (OpenAI, "chat", ("auto", "flex", "priority")),
-        (OpenAI, "responses", ("auto", "flex", "priority")),
+        (OpenAI, "responses", ("auto", "flex", "priority", "ultrafast")),
         (AzureOpenAI, "responses", ("auto", "flex", "priority")),
         (OpenAICompatible, "chat", ()),
         (Magpie, "chat", ("auto", "flex", "priority", "ultrafast")),
@@ -55,7 +55,7 @@ def make_model(service: FakeService, provider: type[Provider], api_format: ApiFo
         (Anthropic, "messages", ("auto",)),
         (OpenRouter, "chat", ("auto", "flex", "priority", "ultrafast")),
         (OpenRouter, "responses", ("auto", "flex", "priority", "ultrafast")),
-        (OpenRouter, "messages", ()),
+        (OpenRouter, "messages", ("flex", "priority", "ultrafast")),
         (Google, "gemini", ()),
     ],
 )
@@ -84,10 +84,12 @@ async def test_service_tier_mapping(
     [
         (Codex, "responses", "priority", "default"),
         (OpenAI, "chat", "flex", None),
+        (OpenAI, "responses", "ultrafast", "flex"),
         (OpenAICompatible, "chat", "priority", "custom-tier"),
         (Magpie, "responses", "ultrafast", "default"),
         (Anthropic, "messages", "auto", "standard_only"),
         (OpenRouter, "chat", "priority", "fast"),
+        (OpenRouter, "messages", "priority", "default"),
     ],
 )
 async def test_extra_body_overrides_service_tier(
