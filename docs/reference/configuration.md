@@ -168,6 +168,8 @@ The request is not sent until a middleware first iterates `call.stream()`. Enter
 
 For a complete middleware, see [Limit concurrent calls](../guides/concurrency-limit.md).
 
+`republic.middlewares.RecordReplayMiddleware(path, mode="auto" | "record" | "replay" | "rewrite")` records calls and streams to JSON Lines (scrubbing sensitive headers by default) and replays them offline without HTTP requests, raising `ReplayError` on replay misses.
+
 ## Response diagnostics
 
 Chat, embedding and decision responses expose `request_id` and `headers`. Header names are lowercase. The request ID comes from `x-request-id`, `request-id` or `x-goog-request-id`, when present, and is separate from the generated response's `id`.
