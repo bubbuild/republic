@@ -6,7 +6,11 @@ service: six cases holding ten byte-verified bodies. Nothing here is a live reco
 no credentials were used and no model was called, and re-recording is out of scope for a test-run
 environment.
 
-Schema-constructed samples are not recordings and are deliberately absent from this file.
+- **Upstream OSS cassettes (real recordings):** the six `cases/provider_sample_*`
+  cases below hold ten byte-verified response bodies captured by Fantasy, and the
+  three `cases/reqllm_*` cases hold five SSE bodies from ReqLLM. Only response
+  bodies are replayed, not auth headers or request/response timing.
+- Schema-constructed samples are not recordings and are deliberately absent from this file.
 
 Each entry records the local SHA-256, the immutable upstream location, the license, the exact
 transformations applied, and how the sample is classified. Expected values in the tests come from
@@ -24,10 +28,12 @@ source inspection alone does not establish a provider-wide wire requirement.
 | `provider_sample_openrouter_kimi_tool` | OpenRouter (Kimi upstream) | recorded | `0.json`, `1.json` |
 | `provider_sample_openrouter_grok_streaming` | OpenRouter (xAI upstream) | recorded | `0.sse` |
 | `provider_sample_azure_tool` | Azure OpenAI | recorded | `0.json`, `1.json` |
+| `reqllm_openai_responses_tool` | OpenAI Responses | recorded | `0.sse`, `1.sse` |
+| `reqllm_anthropic_cache_1h` | Anthropic Messages | recorded | `0.sse`, `1.sse` |
+| `reqllm_gemini_thought_signature` | Gemini GenerateContent | recorded | `0.sse` |
 
-Bodies are numbered in the order Republic sends them. A `tool*` case holds the first response (the
-model's tool call) and the second (the answer after the caller's tool output), so the recorded
-request bodies also show what a real client sent back.
+Bodies are numbered in request order. A two-body tool case holds the model's call and the answer
+that follows the caller's tool output; the upstream request wrappers show what a real client sent.
 
 ## Recorded samples: Fantasy VCR cassettes
 
@@ -150,6 +156,76 @@ path in the commit tarball, so the bytes are verified against two independent tr
   SDK `src/openai/lib/azure.py` at `59738a289ee82c7b86bf1e10230cceb6daa9716d`, SHA-256
   `002f5e8b264e0b28534855f1e0245e5d2b8591a1e696bc872de4e9a98508322a`. It supports
   both API-key and Azure AD bearer modes; only API-key mode is sampled here.
+
+## Recorded samples: ReqLLM VCR transcripts
+
+Source: [`agentjido/req_llm` at `f8d173fdd5007f3b53831f82641e29dac93fd4c6`](https://github.com/agentjido/req_llm/commit/f8d173fdd5007f3b53831f82641e29dac93fd4c6),
+committed 2026-11-30 09:05:49 −06:00. The repository uses [Apache-2.0][reqllm-license]
+and has no separate `NOTICE` or fixture-specific license. The original license is
+kept as `LICENSE.reqllm` (SHA-256 `5ef76176b7be1574f8006b1060a94f01518fc133ea1fb3136819d0fa7b473c8f`).
+The OpenAI and Anthropic billing sidecars identify their captures as live and complete.
+The Gemini wrapper has `captured_at`, the streaming request, and `text/event-stream`
+response headers; it came from ReqLLM's provider fixture refresh, not its synthetic tests.
+
+[ReqLLM's transcript writer][reqllm-transcript] base64-encodes each response data chunk
+as `chunks[].b64` in the wrapper. Decode each entry and concatenate in array order,
+matching VCR's joined body. Only that byte stream is copied: no request bodies,
+headers, timing or HTTP chunk boundaries. The Gemini CRLF and all SSE separators
+are retained; `.gitattributes` disables Git line-ending conversion for these paths
+and the EOF hook excludes them.
+
+| Body under `cases/` | Source under `test/support/fixtures/` | `captured_at` (UTC) | Model on wire | Materialized SHA-256 |
+| --- | --- | --- | --- | --- |
+| `reqllm_openai_responses_tool/0.sse` | [`openai/gpt_6_luna/billing_client_function_streamed_call.json`][reqllm-openai-call] | 2026-10-09T01:14:57.394791Z | `gpt-6-luna` | `a10bfc9cb7beb09c6fee560adccf6cf665b4cf333a52040b98e50ee2121027dd` |
+| `reqllm_openai_responses_tool/1.sse` | [`openai/gpt_6_luna/billing_client_function_streamed_result.json`][reqllm-openai-result] | 2026-10-09T01:14:58.745158Z | `gpt-6-luna` | `dee27c2190900a619a3ba73a726b1d664d3039bd9a766e48e3e7bf48c166788b` |
+| `reqllm_anthropic_cache_1h/0.sse` | [`anthropic/claude_haiku_4_5_20251001/billing_cache_1h_streamed_cold.json`][reqllm-anthropic-cold] | 2026-10-09T01:59:07.529200Z | `claude-haiku-4-5-20251001` | `5c2304dc6e1c07be5814a9154aaa509a0572fd37ffad7ec926996f2c1a24cdf7` |
+| `reqllm_anthropic_cache_1h/1.sse` | [`anthropic/claude_haiku_4_5_20251001/billing_cache_1h_streamed_warm.json`][reqllm-anthropic-warm] | 2026-10-09T01:59:08.139173Z | `claude-haiku-4-5-20251001` | `ddfdd801148a366d6494e084900cfa32b9abc9cf32c6742e92f398b11bfed62e` |
+| `reqllm_gemini_thought_signature/0.sse` | [`google/gemini_3_5_flash/streaming.json`][reqllm-gemini] | 2026-05-29T22:20:37.184836Z | `gemini-3.5-flash` | `d191a57d1f03b41fead2ab1e9dd7f58017ebfb905ae3c905bbc875c57fbc41fa` |
+
+### Freshness and coverage audit
+
+- **OpenAI:** the October `gpt-6-luna` Responses pair adds live fragmented function
+  arguments, distinct output-item and call IDs, and `previous_response_id` replay
+  via Republic's `extra_body`. The Fantasy tool exchange uses `gpt-4o-mini` without
+  that continuation field; the Goose and SDK fixtures test other lifecycle and
+  replay paths. The October 14 `gpt-5.4-2026-03-05` capture
+  (`openai/gpt_5_4/tool_search_streaming_1.json`) exercises server-side tool discovery
+  and namespaces, outside this client-function replay. The sole direct Chat SSE
+  sample, `gpt-4o-mini-search-preview-2025-03-11` on August 17, exercises hosted search
+  instead of adding a complementary client-function stream.
+- **Anthropic:** the newest Messages recordings are the October cold/warm `claude-haiku-4-5-20251001`
+  pair. They show a real one-hour cache write turning into a read on the repeated
+  request, with equal total input usage. The Goose stream tests omissions in
+  synthetic cumulative deltas; the official SDK case tests thinking tokens. The
+  recorded cache TTL split remains in the SSE, but public usage exposes aggregate
+  write tokens, not a per-TTL breakdown. The test substitutes a short shared prefix
+  and uses Republic's request-level cache hint; it does not simulate live caching.
+  The May `claude-sonnet-4-6` signed thinking and `claude-opus-4-7` streams were not
+  needed to repeat the existing Fantasy and Goose tool and thinking coverage.
+- **Gemini:** the freshest Google SSE is November 21's `gemini-4-hydrogen`
+  (`google/gemini_4_hydrogen/interactions_streaming.json`), on `/v1/interactions`,
+  not the GenerateContent API Republic's `stream()` uses. The May `gemini-3.5-flash`
+  recordings are the newest on `:streamGenerateContent`. The selected one shows
+  thought text, incremental usage and a signature on an empty **answer** part,
+  unlike the signatures on function calls in Fantasy and Goose. Its trailing part
+  must replay after the preceding answer parts without surfacing as visible text.
+  A local stub supplies the follow-up response; the original request was single-turn.
+- **OpenRouter:** the latest is [`openai/gpt-4.1-mini` on October 9 at
+  01:05:03.097785Z][reqllm-openrouter]. Its text delta, two `stop` chunks (usage on
+  the second) and `[DONE]` are already covered by Fantasy's `provider_sample_openrouter_grok_streaming`,
+  which also adds heartbeat comments and nonzero cached/reasoning tokens. The
+  next-newest OpenRouter samples are December 23, 2025 captures of
+  `google/gemini-3-flash-preview`; they are substantially older and use a preview
+  model. No OpenRouter body was imported.
+
+[reqllm-license]: https://github.com/agentjido/req_llm/blob/f8d173fdd5007f3b53831f82641e29dac93fd4c6/LICENSE
+[reqllm-transcript]: https://github.com/agentjido/req_llm/blob/f8d173fdd5007f3b53831f82641e29dac93fd4c6/test/support/transcript.ex
+[reqllm-openai-call]: https://github.com/agentjido/req_llm/blob/f8d173fdd5007f3b53831f82641e29dac93fd4c6/test/support/fixtures/openai/gpt_6_luna/billing_client_function_streamed_call.json
+[reqllm-openai-result]: https://github.com/agentjido/req_llm/blob/f8d173fdd5007f3b53831f82641e29dac93fd4c6/test/support/fixtures/openai/gpt_6_luna/billing_client_function_streamed_result.json
+[reqllm-anthropic-cold]: https://github.com/agentjido/req_llm/blob/f8d173fdd5007f3b53831f82641e29dac93fd4c6/test/support/fixtures/anthropic/claude_haiku_4_5_20251001/billing_cache_1h_streamed_cold.json
+[reqllm-anthropic-warm]: https://github.com/agentjido/req_llm/blob/f8d173fdd5007f3b53831f82641e29dac93fd4c6/test/support/fixtures/anthropic/claude_haiku_4_5_20251001/billing_cache_1h_streamed_warm.json
+[reqllm-gemini]: https://github.com/agentjido/req_llm/blob/f8d173fdd5007f3b53831f82641e29dac93fd4c6/test/support/fixtures/google/gemini_3_5_flash/streaming.json
+[reqllm-openrouter]: https://github.com/agentjido/req_llm/blob/f8d173fdd5007f3b53831f82641e29dac93fd4c6/test/support/fixtures/openrouter/openai_gpt_4_1_mini/billing_basic_usage_streamed_cold.json
 
 ## Families not sampled here
 

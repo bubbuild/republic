@@ -106,6 +106,7 @@ class _GeminiStreamParser(StreamParser):
     def __init__(self) -> None:
         self._call_keys = itertools.count()
         self._pending_code: Mapping[str, Any] | None = None
+        self._pending_text: list[Mapping[str, Any]] = []
 
     def feed(self, event: str, data: str) -> Iterable[Delta]:
         return self.chunk_deltas(json.loads(data))
@@ -134,7 +135,7 @@ class _GeminiStreamParser(StreamParser):
             if text := part.get("text"):
                 yield ReasoningDelta(text)
         elif "text" in part:
-            yield TextDelta(part["text"])
+            yield from self._text_deltas(part)
         elif call := part.get("functionCall"):
             yield _function_call_fragment(part, call, next(self._call_keys))
         elif (inline := part.get("inlineData")) and inline["mimeType"].startswith("image/"):
@@ -148,6 +149,20 @@ class _GeminiStreamParser(StreamParser):
                 BuiltinToolCall("code_execution", input=code, output=part["codeExecutionResult"])
             )
             yield ProviderData(GeminiFormat.name, part)
+
+    def _text_deltas(self, part: Mapping[str, Any]) -> Iterable[Delta]:
+        text = part["text"]
+        signature = part.get("thoughtSignature")
+        if signature:
+            # Replay the signed part in place, including an otherwise empty part.
+            for preceding in self._pending_text:
+                yield ProviderData(GeminiFormat.name, preceding)
+            self._pending_text.clear()
+            yield ProviderData(GeminiFormat.name, part)
+        elif text:
+            self._pending_text.append(part)
+        if text or not signature:
+            yield TextDelta(text)
 
 
 def _function_call_fragment(part: Mapping[str, Any], call: Mapping[str, Any], key: int) -> ToolCallFragment:
@@ -260,7 +275,20 @@ def _content(message: Message) -> dict[str, Any]:
     if message.role == "tool":
         return {"role": "user", "parts": [_function_response(message)]}
     parts: list[Mapping[str, Any]] = provider_payloads(message, GeminiFormat.name)
-    parts.extend(_part(part) for part in message.parts if isinstance(part, Text | Image | Audio | Video | Document))
+    # Signed text is stored both for display and for replay with its original boundaries.
+    replayed_text = "".join(part["text"] for part in parts if "text" in part)
+    if not message.text.startswith(replayed_text):
+        # The caller edited the message; do not send signatures for the old text.
+        parts = [part for part in parts if "text" not in part]
+        replayed_text = ""
+    remaining = len(replayed_text)
+    for part in message.parts:
+        if isinstance(part, Text) and remaining:
+            if text := part.text[remaining:]:
+                parts.append({"text": text})
+            remaining = max(0, remaining - len(part.text))
+        elif isinstance(part, Text | Image | Audio | Video | Document):
+            parts.append(_part(part))
     for call in message.tool_calls:
         function_call: dict[str, Any] = {"name": call.name, "args": call.args}
         if call_id := call.metadata.get(_CALL_ID):

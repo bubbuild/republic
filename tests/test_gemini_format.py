@@ -53,6 +53,18 @@ async def test_chat_builds_contents_and_reads_usage(service: FakeService) -> Non
     assert response.reasoning == "Thinking"
 
 
+async def test_signed_text_keeps_part_boundaries_on_replay(service: FakeService) -> None:
+    parts = [{"text": "The "}, {"text": "answer", "thoughtSignature": "sig"}, {"text": " is 42."}]
+    service.reply_json({"candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}]})
+    service.reply_json({"candidates": [{"content": {"parts": [{"text": "42"}]}, "finishReason": "STOP"}]})
+    model = make_model(service)
+
+    response = await model.chat("Find the answer.")
+    assert response.text == "The answer is 42."
+    await model.chat([republic.user("Find the answer."), response.message, republic.user("What was it?")])
+    assert service.body()["contents"][1] == {"role": "model", "parts": parts}
+
+
 async def test_function_calls_keep_signatures_and_omit_generated_ids(service: FakeService) -> None:
     service.reply_json({
         "candidates": [

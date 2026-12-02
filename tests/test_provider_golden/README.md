@@ -2,9 +2,10 @@
 
 Run `uv run pytest tests/test_provider_golden.py`.
 
-The fixed JSON/SSE inputs come from pinned Goose and Fantasy cases. Expected
-behavior is written as ordinary Python `assert` statements, following the
-upstream tests. Both sources use the same arrange, act, assert pattern:
+The fixed JSON/SSE inputs come from pinned Goose, Fantasy, ReqLLM, and official
+SDK cases. Expected behavior is written as ordinary Python `assert` statements,
+following the upstream tests. All sources use the same arrange, act, assert
+pattern:
 
 1. Queue the case's numbered response bodies on the existing `FakeService`.
 2. Call Republic's public `chat()` or `stream()` API.
@@ -155,6 +156,34 @@ OpenRouter tool identity and streaming reasoning, and Azure authentication/routi
 same golden runner and numbered response format. `PROVIDER-SAMPLES.md` pins their Fantasy cassette
 sources, transformations and response hashes. Recorded provenance describes the inputs; it does not
 make Republic's own request conventions evidence of the recorded service's requirements.
+
+
+## ReqLLM streaming recordings
+
+[ReqLLM `f8d173f`](https://github.com/agentjido/req_llm/tree/f8d173fdd5007f3b53831f82641e29dac93fd4c6)
+(2026-11-30, Apache-2.0; `LICENSE.reqllm`) stores VCR responses in JSON
+wrappers. For each body, base64-decode each `chunks[].b64` entry and concatenate
+in array order. Do not reserialize SSE or normalize the Gemini CRLF separators.
+The paths below are relative to upstream `test/support/fixtures/`; see the
+[provenance audit](PROVIDER-SAMPLES.md#recorded-samples-reqllm-vcr-transcripts) for
+immutable file links and selection notes.
+
+| Case and body | Source wrapper | Captured (UTC) | Wire model | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `reqllm_openai_responses_tool/0.sse` | `openai/gpt_6_luna/billing_client_function_streamed_call.json` | 2026-10-09T01:14:57.394791Z | `gpt-6-luna` | `a10bfc9cb7beb09c6fee560adccf6cf665b4cf333a52040b98e50ee2121027dd` |
+| `reqllm_openai_responses_tool/1.sse` | `openai/gpt_6_luna/billing_client_function_streamed_result.json` | 2026-10-09T01:14:58.745158Z | `gpt-6-luna` | `dee27c2190900a619a3ba73a726b1d664d3039bd9a766e48e3e7bf48c166788b` |
+| `reqllm_anthropic_cache_1h/0.sse` | `anthropic/claude_haiku_4_5_20251001/billing_cache_1h_streamed_cold.json` | 2026-10-09T01:59:07.529200Z | `claude-haiku-4-5-20251001` | `5c2304dc6e1c07be5814a9154aaa509a0572fd37ffad7ec926996f2c1a24cdf7` |
+| `reqllm_anthropic_cache_1h/1.sse` | `anthropic/claude_haiku_4_5_20251001/billing_cache_1h_streamed_warm.json` | 2026-10-09T01:59:08.139173Z | `claude-haiku-4-5-20251001` | `ddfdd801148a366d6494e084900cfa32b9abc9cf32c6742e92f398b11bfed62e` |
+| `reqllm_gemini_thought_signature/0.sse` | `google/gemini_3_5_flash/streaming.json` | 2026-05-29T22:20:37.184836Z | `gemini-3.5-flash` | `d191a57d1f03b41fead2ab1e9dd7f58017ebfb905ae3c905bbc875c57fbc41fa` |
+
+The OpenAI capture is a paired Responses tool exchange. The two Anthropic
+bodies are repeated requests against a cold and warm cache, not conversation
+turns. The Gemini stream returns a thought signature on a separate empty text
+part, after the visible answer. Republic now keeps ordinary signed text as
+provider data for same-format replay, without duplicating the visible text.
+A synthetic second reply lets the test check the outgoing history; the Gemini
+follow-up is not a second recording. The candidate OpenRouter stream was not
+imported because the current Fantasy replay already covers its wire behavior.
 
 
 ## Responses null-item regression
