@@ -7,7 +7,7 @@ import math
 import os
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar
 
@@ -53,22 +53,16 @@ class Call:
     """``chat``, ``stream``, ``embed``, ``generate``, ``edit``, ``decide`` or ``list_models``."""
     model: str | None
     """``None`` for ``list_models``."""
-    events: AsyncGenerator[CallEvent, None] = field(compare=False, repr=False)
-    """The events of the next layer in: ``Retry`` events, stream events, and a final ``Completed``.
+    stream: Callable[[], AsyncGenerator[CallEvent, None]] = field(compare=False, repr=False)
+    """Start an attempt of the next layer in and return its event generator.
 
+    Each attempt yields ``Retry`` events, stream events, and a final ``Completed``.
     Errors are raised from the iteration.
     """
-    _open: Callable[[], AsyncGenerator[CallEvent, None]] | None = field(default=None, compare=False, repr=False)
-
-    def open(self) -> AsyncGenerator[CallEvent, None]:
-        """Open a fresh event stream for another attempt of the next layer in."""
-        if self._open is None:
-            raise RuntimeError("This Call cannot be opened more than once")
-        return self._open()
 
 
 Middleware: TypeAlias = Callable[[Call], AsyncGenerator[CallEvent, None]]
-"""An async generator function that iterates ``call.events`` and yields the events passed on."""
+"""An async generator function that iterates ``call.stream()`` and yields the events passed on."""
 
 
 @dataclass(frozen=True)
@@ -85,16 +79,22 @@ def _wrap_layer(
     inner: Callable[[], AsyncGenerator[CallEvent, None]],
 ) -> Callable[[], AsyncGenerator[CallEvent, None]]:
     async def run() -> AsyncGenerator[CallEvent, None]:
-        events = inner()
-        gen = middleware(Call(provider, operation, model, events, _open=inner))
+        opened: list[AsyncGenerator[CallEvent, None]] = []
+
+        def open_inner() -> AsyncGenerator[CallEvent, None]:
+            events = inner()
+            opened.append(events)
+            return events
+
+        gen = middleware(Call(provider, operation, model, open_inner))
         try:
             async for event in gen:
                 yield event
         finally:
-            try:
-                await gen.aclose()
-            finally:
-                await events.aclose()
+            async with AsyncExitStack() as cleanup:
+                for events in opened:
+                    cleanup.push_async_callback(events.aclose)
+                cleanup.push_async_callback(gen.aclose)
 
     return run
 
@@ -106,61 +106,17 @@ class MiddlewareStack:
         self.provider = provider
         self.middlewares = tuple(middlewares)
 
-    def wrap_call(
-        self,
-        provider: str,
-        operation: str,
-        model: str | None,
-        source: Callable[[], AsyncGenerator[CallEvent, None]],
-    ) -> AsyncGenerator[CallEvent, None]:
-        """Wrap a restartable call factory through every middleware; the first is outermost.
+    def wrap(self, call: Call) -> AsyncGenerator[CallEvent, None]:
+        """Pass a call through every middleware; the first is outermost.
 
-        Each layer receives a ``Call`` whose ``open()`` starts a fresh attempt of the
-        layers inside it. Closing the returned generator closes every active layer,
-        outermost first.
+        Each middleware gets a ``Call`` whose ``stream()`` opens a fresh attempt of
+        the next layer in. Closing the returned generator closes every active layer,
+        outermost first, so each sees an early exit at its ``yield``.
         """
-        current = source
+        current = call.stream
         for middleware in reversed(self.middlewares):
-            current = _wrap_layer(middleware, provider, operation, model, current)
+            current = _wrap_layer(middleware, call.provider, call.operation, call.model, current)
         return current()
-
-    async def run_call(
-        self,
-        provider: str,
-        operation: str,
-        model: str | None,
-        source: Callable[[], AsyncGenerator[CallEvent, None]],
-    ) -> Any:
-        """Run a restartable call to the end and return the response of the last ``Completed`` event."""
-        completed: Completed[Any] | None = None
-        async with aclosing(self.wrap_call(provider, operation, model, source)) as events:
-            async for event in events:
-                if isinstance(event, Completed):
-                    completed = event
-        if completed is None:
-            raise RuntimeError("Middleware finished the call without a Completed event")
-        return completed.response
-
-    async def wrap(self, call: Call) -> AsyncGenerator[CallEvent, None]:
-        """Pass a call's events through every middleware; the first is outermost.
-
-        Each middleware gets a copy of ``call`` whose ``events`` are those of the next
-        layer in. Closing the returned generator closes every layer, outermost first,
-        so each sees an early exit at its ``yield``.
-        """
-        if call._open is not None:
-            async with aclosing(self.wrap_call(call.provider, call.operation, call.model, call._open)) as events:
-                async for event in events:
-                    yield event
-            return
-        async with AsyncExitStack() as layers:
-            events = call.events
-            layers.push_async_callback(events.aclose)
-            for middleware in reversed(self.middlewares):
-                events = middleware(replace(call, events=events))
-                layers.push_async_callback(events.aclose)
-            async for event in events:
-                yield event
 
     async def run(self, call: Call) -> Any:
         """Run a call to the end and return the response of the last ``Completed`` event."""
@@ -325,36 +281,79 @@ class Provider:
 
     async def list_models(self) -> list[ModelInfo]:
         """List the models the service offers to these credentials, following every page."""
+        from republic.middlewares.retry import RetryMiddleware
+
+        middlewares = self._middleware_stack.middlewares
+        retry_index = next((i for i, mw in enumerate(middlewares) if isinstance(mw, RetryMiddleware)), None)
+        if retry_index is None:
+            return await self._middleware_stack.run(Call(self.name, "list_models", None, self._list_models_all))
+
+        outer_stack = MiddlewareStack(self, middlewares[:retry_index])
+        page_stack = MiddlewareStack(self, middlewares[retry_index:])
+        return await outer_stack.run(
+            Call(self.name, "list_models", None, lambda: self._list_models_per_page(page_stack))
+        )
+
+    async def _fetch_models_page(
+        self,
+        client: httpx2.AsyncClient,
+        params: dict[str, str],
+        headers: dict[str, str],
+        auth: Auth | Any,
+    ) -> tuple[list[ModelInfo], dict[str, str] | None]:
+        try:
+            response = await client.get(f"{self.api_base}{self.MODELS_PATH}", params=params, headers=headers, auth=auth)
+        except httpx2.RequestError as exc:
+            raise _connection_error(exc) from exc
+        if response.is_error:
+            raise APIStatusError(response.status_code, response.text, headers=response.headers)
+        data = response.json()
+        return self._parse_models(data), self._models_params(data)
+
+    def _models_request_context(self) -> tuple[httpx2.AsyncClient, dict[str, str], Auth | Any]:
+        if self.MODELS_PATH is None:
+            raise UnsupportedFeatureError(f"Provider {self.name!r} cannot list models")
+        api_format = _API_FORMATS[self.api_format or self.SUPPORTED_API_FORMATS[0]]
+        headers = {**api_format.headers, **self.headers}
+        auth = httpx2.USE_CLIENT_DEFAULT if self.auth is None else self.auth
+        return self._client(), headers, auth
+
+    async def _list_models_all(self) -> AsyncGenerator[CallEvent, None]:
+        client, headers, auth = self._models_request_context()
         models: list[ModelInfo] = []
-        params: dict[str, str] | None = self._models_params(None)
-        started = False
+        params = self._models_params(None)
+        while params is not None:
+            page_models, params = await self._fetch_models_page(client, params, headers, auth)
+            models.extend(page_models)
+        yield Completed(models)
 
-        async def fetch() -> AsyncGenerator[CallEvent, None]:
-            nonlocal params, started
-            if self.MODELS_PATH is None:
-                raise UnsupportedFeatureError(f"Provider {self.name!r} cannot list models")
-            api_format = _API_FORMATS[self.api_format or self.SUPPORTED_API_FORMATS[0]]
-            headers = {**api_format.headers, **self.headers}
-            auth = httpx2.USE_CLIENT_DEFAULT if self.auth is None else self.auth
-            client = self._client()
-            if not started:
-                started = True
+    async def _list_models_per_page(self, page_stack: MiddlewareStack) -> AsyncGenerator[CallEvent, None]:
+        client, headers, auth = self._models_request_context()
+        models: list[ModelInfo] = []
+        params = self._models_params(None)
+        while params is not None:
+            current_params = params
 
-            while params is not None:
-                try:
-                    response = await client.get(
-                        f"{self.api_base}{self.MODELS_PATH}", params=params, headers=headers, auth=auth
-                    )
-                except httpx2.RequestError as exc:
-                    raise _connection_error(exc) from exc
-                if response.is_error:
-                    raise APIStatusError(response.status_code, response.text, headers=response.headers)
-                data = response.json()
-                models.extend(self._parse_models(data))
-                params = self._models_params(data)
-            yield Completed(models)
+            async def fetch_page(page_params: dict[str, str] = current_params) -> AsyncGenerator[CallEvent, None]:
+                nonlocal params
+                page_models, params = await self._fetch_models_page(client, page_params, headers, auth)
+                yield Completed(page_models)
 
-        return await self._middleware_stack.run_call(self.name, "list_models", None, fetch)
+            completed_page: list[ModelInfo] | None = None
+            async with aclosing(page_stack.wrap(Call(self.name, "list_models", None, fetch_page))) as page_events:
+                async for event in page_events:
+                    if isinstance(event, Completed):
+                        if not isinstance(event.response, list):
+                            raise TypeError(
+                                f"Expected list[ModelInfo] from list_models, got {type(event.response).__name__}"
+                            )
+                        completed_page = event.response
+                    else:
+                        yield event
+            if completed_page is None:
+                raise RuntimeError("Middleware finished the call without a Completed event")
+            models.extend(completed_page)
+        yield Completed(models)
 
     def _models_params(self, previous: Any) -> dict[str, str] | None:
         """Query parameters for the next page of models, or ``None`` when ``previous`` was the last.

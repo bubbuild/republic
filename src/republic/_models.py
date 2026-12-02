@@ -26,6 +26,7 @@ from republic.formats._base import (
     deep_merge,
     normalize,
 )
+from republic.providers.base import Call
 
 if TYPE_CHECKING:
     from republic.formats._base import ApiFormat
@@ -78,11 +79,13 @@ class ChatModel:
         the other options.
         """
         chat_options = ChatOptions(**options)
-        return await self.provider._middleware_stack.run_call(
-            self.provider.name,
-            "chat",
-            self.name,
-            lambda: self._chat(prompt, output_schema, chat_options),
+        return await self.provider._middleware_stack.run(
+            Call(
+                self.provider.name,
+                "chat",
+                self.name,
+                lambda: self._chat(prompt, output_schema, chat_options),
+            )
         )
 
     async def _chat(
@@ -175,8 +178,8 @@ class Stream(Generic[OutputT]):
 
     async def __aenter__(self) -> Self:
         provider = self._model.provider
-        self._events = provider._middleware_stack.wrap_call(
-            provider.name, self._operation, self._model.name, self._source
+        self._events = provider._middleware_stack.wrap(
+            Call(provider.name, self._operation, self._model.name, self._source)
         )
         try:
             # Open the HTTP stream now, so its headers are available once entered.
@@ -399,7 +402,7 @@ async def _post(
             )
         yield Completed(result)
 
-    return await provider._middleware_stack.run_call(provider.name, operation, model, events)
+    return await provider._middleware_stack.run(Call(provider.name, operation, model, events))
 
 
 @contextmanager

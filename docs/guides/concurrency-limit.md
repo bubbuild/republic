@@ -17,7 +17,7 @@ class CapacityLimiterMiddleware:
 
     async def __call__(self, call: Call):
         async with self._semaphore:
-            async for event in call.events:
+            async for event in call.stream():
                 yield event
 
 

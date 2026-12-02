@@ -161,19 +161,30 @@ async def test_model_listing_retries_each_page(sleep: AsyncMock) -> None:
         httpx2.Response(503),
         httpx2.Response(200, json={"data": [{"id": "one"}], "has_more": True, "last_id": "one"}),
         httpx2.Response(429),
-        httpx2.Response(200, json={"data": [{"id": "two"}]}),
+        httpx2.Response(200, json={"data": [{"id": "two"}], "has_more": True, "last_id": "two"}),
+        httpx2.Response(503),
+        httpx2.Response(200, json={"data": [{"id": "three"}]}),
     ]
     requests = []
+    retries: list[republic.events.Retry] = []
+
+    async def observe(call: republic.providers.Call):
+        async for event in call.stream():
+            if isinstance(event, republic.events.Retry):
+                retries.append(event)
+            yield event
 
     def handle(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
         return responses.pop(0)
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
-        models = await republic.get_provider("anthropic", http_client=client).list_models()
-    assert [model.id for model in models] == ["one", "two"]
+        models = await republic.get_provider("anthropic", http_client=client, middlewares=[observe]).list_models()
+    assert [model.id for model in models] == ["one", "two", "three"]
     assert requests[2].url.params["after_id"] == requests[3].url.params["after_id"] == "one"
-    assert sleep.await_count == 2
+    assert requests[4].url.params["after_id"] == requests[5].url.params["after_id"] == "two"
+    assert [retry.attempt for retry in retries] == [1, 1, 1]
+    assert [call.args[0] for call in sleep.await_args_list] == [0.5, 0.5, 0.5]
 
 
 @pytest.mark.parametrize("kind", ["chat", "embedding", "decision"])

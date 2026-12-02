@@ -67,7 +67,7 @@ async def test_explicit_retry_middleware_replaces_default_without_doubling() -> 
 
 def _observe_retries(target: list[Retry]):
     async def middleware(call: Call) -> AsyncGenerator[CallEvent, None]:
-        async for event in call.events:
+        async for event in call.stream():
             if isinstance(event, Retry):
                 target.append(event)
             yield event
@@ -75,14 +75,14 @@ def _observe_retries(target: list[Retry]):
     return middleware
 
 
-async def test_custom_user_retry_middleware_can_replace_default_via_call_open() -> None:
+async def test_custom_user_retry_middleware_can_replace_default_via_call_stream() -> None:
     attempts = 0
     seen_retries: list[int] = []
     outer_retries: list[Retry] = []
 
     async def custom_retry(call: Call) -> AsyncGenerator[CallEvent, None]:
-        events = call.events
         for attempt in range(1, 4):
+            events = call.stream()
             retry_exc: APIStatusError | None = None
             try:
                 async for event in events:
@@ -97,7 +97,6 @@ async def test_custom_user_retry_middleware_can_replace_default_via_call_open() 
                 await events.aclose()
             seen_retries.append(attempt)
             yield Retry(retry_exc, attempt, 0.0)
-            events = call.open()
 
     def send(request: httpx2.Request) -> httpx2.Response:
         nonlocal attempts
@@ -152,7 +151,7 @@ async def test_retry_middleware_restarts_inner_middlewares() -> None:
     seen_retries: list[Retry] = []
 
     async def observe_retries(call: Call) -> AsyncGenerator[CallEvent, None]:
-        async for event in call.events:
+        async for event in call.stream():
             if isinstance(event, Retry):
                 seen_retries.append(event)
             yield event
@@ -162,7 +161,7 @@ async def test_retry_middleware_restarts_inner_middlewares() -> None:
         attempts += 1
         if attempts <= 2:
             raise APIStatusError(503, f"transient failure {attempts}")
-        async for event in call.events:
+        async for event in call.stream():
             yield event
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda req: _reply("survived"))) as client:
@@ -188,7 +187,7 @@ async def test_never_retries_after_first_non_retry_event() -> None:
         raise APITimeoutError("mid-stream timeout")
 
     retry = RetryMiddleware(max_retries=3, retry_delay=0.0, max_retry_delay=0.0)
-    call = Call("openai", "stream", "test", source(), _open=source)
+    call = Call("openai", "stream", "test", source)
     received: list[CallEvent] = []
     with pytest.raises(APITimeoutError, match="mid-stream timeout"):
         async for event in retry(call):
@@ -196,18 +195,6 @@ async def test_never_retries_after_first_non_retry_event() -> None:
 
     assert received == [TextDelta("partial")]
     assert opens == 1
-
-
-async def test_single_use_call_without_open_factory_raises_runtime_error_on_retry() -> None:
-    async def failing() -> AsyncGenerator[CallEvent, None]:
-        raise APIStatusError(503, "down")
-        yield Completed(republic.Response(republic.assistant("")))  # pragma: no cover
-
-    retry = RetryMiddleware(max_retries=1, retry_delay=0.0, max_retry_delay=0.0)
-    call = Call("openai", "chat", "test", failing())
-    with pytest.raises(RuntimeError, match="cannot be opened more than once"):
-        async for _ in retry(call):
-            pass
 
 
 async def test_operations_filter_skips_non_matching_operations() -> None:
@@ -238,7 +225,7 @@ async def test_cancelled_during_backoff_propagates_without_opening_next_attempt(
         yield Completed(republic.Response(republic.assistant("")))  # pragma: no cover
 
     retry = RetryMiddleware(max_retries=2, retry_delay=60.0, max_retry_delay=60.0)
-    call = Call("openai", "chat", "test", source(), _open=source)
+    call = Call("openai", "chat", "test", source)
 
     async def consume() -> None:
         async for event in retry(call):

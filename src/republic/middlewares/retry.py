@@ -79,14 +79,14 @@ class RetryMiddleware:
 
     async def __call__(self, call: Call) -> AsyncGenerator[CallEvent, None]:
         if not applies_to(self.operations, call):
-            async for event in call.events:
+            async for event in call.stream():
                 yield event
             return
 
-        events = call.events
         committed = False
         attempt = 0
         while True:
+            events = call.stream()
             retry_error: Exception | None = None
             try:
                 async for event in events:
@@ -106,4 +106,3 @@ class RetryMiddleware:
             delay = self._compute_delay(attempt, retry_error)
             yield Retry(retry_error, attempt, delay)
             await asyncio.sleep(delay)
-            events = call.open()
