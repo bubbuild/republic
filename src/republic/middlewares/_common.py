@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import importlib
 import math
 import time
 from collections.abc import Collection, Mapping
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from republic.events import CallEvent, Retry, UsageDelta
 
 if TYPE_CHECKING:
     from republic.providers import Call
 
 __all__ = [
     "applies_to",
+    "is_output_event",
     "normalize_operations",
     "parse_retry_after",
+    "require_extra",
 ]
 
 
@@ -30,6 +35,11 @@ def normalize_operations(operations: Collection[str] | None) -> frozenset[str] |
 def applies_to(operations: frozenset[str] | None, call: Call) -> bool:
     """Return True when a middleware configured for ``operations`` applies to ``call``."""
     return operations is None or call.operation in operations
+
+
+def is_output_event(event: CallEvent) -> bool:
+    """Return True for meaningful model output or completion events, ignoring retries and usage-only updates."""
+    return not isinstance(event, (Retry, UsageDelta))
 
 
 def parse_retry_after(headers: Mapping[str, str], *, now: float | None = None) -> float | None:
@@ -53,3 +63,14 @@ def parse_retry_after(headers: Mapping[str, str], *, now: float | None = None) -
         if math.isfinite(seconds):
             return max(0.0, seconds)
     return None
+
+
+def require_extra(module_name: str, extra: str, *, feature: str | None = None) -> Any:
+    """Lazily import an optional dependency or raise an actionable ImportError."""
+    try:
+        return importlib.import_module(module_name)
+    except ImportError as exc:
+        target = feature or module_name
+        raise ImportError(
+            f"{target} requires the {extra!r} optional dependency. Install it with: pip install 'republic[{extra}]'"
+        ) from exc
