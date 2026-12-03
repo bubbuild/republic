@@ -168,6 +168,8 @@ The request is not sent until a middleware first iterates `call.stream()`. Enter
 
 For a complete middleware, see [Limit concurrent calls](../guides/concurrency-limit.md).
 
+`republic.middlewares.CircuitBreakerMiddleware(failure_threshold=5, recovery_timeout=30.0, ...)` sheds load fast with `CircuitBreakerOpenError` after repeated terminal upstream failures (`5xx`, connection, or timeout errors) and probes recovery when half-open.
+
 ## Response diagnostics
 
 Chat, embedding and decision responses expose `request_id` and `headers`. Header names are lowercase. The request ID comes from `x-request-id`, `request-id` or `x-goog-request-id`, when present, and is separate from the generated response's `id`.
