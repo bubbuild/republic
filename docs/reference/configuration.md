@@ -168,6 +168,10 @@ The request is not sent until a middleware first iterates `call.stream()`. Enter
 
 For a complete middleware, see [Limit concurrent calls](../guides/concurrency-limit.md).
 
+`republic.middlewares.RecordReplayMiddleware(path, mode="auto" | "record" | "replay" | "rewrite")` records calls and streams to JSON Lines. Use `mode="replay"` for an offline suite: a missing recording raises `ReplayError` instead of sending an HTTP request. On replay, chat validates the recorded assistant message with the current `output_schema` and appends successful turns to the current history. Stream headers are available on context entry for recorded streams, after applying the cassette's header scrubbing.
+
+The default cassette key is `(provider, operation, model)`, not the prompt or request options. If a suite needs to distinguish calls with the same key, supply `key_fn` with a stable case identifier (for example, from a `ContextVar`). `match_order=True` checks the sequence of keys, not request bodies. Use HTTP fixtures if you need to assert exactly what was sent. Review or scrub assistant content and provider data before sharing a cassette: the default redaction only covers sensitive headers.
+
 ## Response diagnostics
 
 Chat, embedding and decision responses expose `request_id` and `headers`. Header names are lowercase. The request ID comes from `x-request-id`, `request-id` or `x-goog-request-id`, when present, and is separate from the generated response's `id`.
