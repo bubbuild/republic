@@ -2,6 +2,8 @@
 
 Services cap how many requests one key may run at once, and a burst of calls can exceed it. A [middleware](../reference/configuration.md#middleware) can hold a slot for each call, so only a fixed number run while the rest wait their turn.
 
+For a built-in limiter with bounded queues (`max_waiting`), queue deadlines (`queue_timeout`), and cross-task stream cleanup, install `republic[concurrency]` and use `republic.middlewares.ConcurrencyLimitMiddleware` (rejections raise `ConcurrencyLimitError`). The example below shows the minimal pattern as a custom middleware.
+
 This example caps chat and embedding calls together at four in flight. Use the [quickstart installation and API key](../quickstart.md).
 
 ```python

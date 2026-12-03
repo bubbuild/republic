@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
+import importlib
 import math
 import time
 from collections.abc import Collection, Mapping
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from republic.errors import RepublicError
 
 if TYPE_CHECKING:
     from republic.providers import Call
 
 __all__ = [
+    "ConcurrencyLimitError",
+    "MiddlewareError",
     "applies_to",
     "normalize_operations",
     "parse_retry_after",
+    "require_extra",
 ]
+
+
+class MiddlewareError(RepublicError):
+    """Base class for local rejections raised by a middleware."""
+
+
+class ConcurrencyLimitError(MiddlewareError):
+    """Raised when a concurrency limiter rejects a call due to queue limit or timeout."""
 
 
 def normalize_operations(operations: Collection[str] | None) -> frozenset[str] | None:
@@ -30,6 +44,17 @@ def normalize_operations(operations: Collection[str] | None) -> frozenset[str] |
 def applies_to(operations: frozenset[str] | None, call: Call) -> bool:
     """Return True when a middleware configured for ``operations`` applies to ``call``."""
     return operations is None or call.operation in operations
+
+
+def require_extra(module_name: str, extra: str, *, feature: str | None = None) -> Any:
+    """Lazily import an optional dependency or raise an actionable ImportError."""
+    try:
+        return importlib.import_module(module_name)
+    except ImportError as exc:
+        target = feature or module_name
+        raise ImportError(
+            f"{target} requires the {extra!r} optional dependency. Install it with: pip install 'republic[{extra}]'"
+        ) from exc
 
 
 def parse_retry_after(headers: Mapping[str, str], *, now: float | None = None) -> float | None:
