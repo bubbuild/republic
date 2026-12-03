@@ -13,6 +13,7 @@ from collections.abc import AsyncGenerator, Generator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Self, Unpack
 
 import httpx2
@@ -156,6 +157,8 @@ class Codex(Provider):
     name = "codex"
     DEFAULT_API_BASE = "https://chatgpt.com/backend-api/codex"
     SUPPORTED_API_FORMATS = ("responses",)
+    # The ChatGPT subscription backend rejects Flex, which is a public OpenAI API tier.
+    _SERVICE_TIERS = MappingProxyType({"responses": ("priority", "ultrafast")})
 
     def __init__(self, **options: Unpack[ProviderOptions]) -> None:
         super().__init__(**options)

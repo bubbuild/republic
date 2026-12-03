@@ -30,6 +30,42 @@ A clean EOF alone does not complete a stream. Chat Completions requires `[DONE]`
 
 If the stream ends without its completion signal, Republic raises `errors.StreamIncompleteError`, emits no `Completed` event and writes no conversation history. Any partial events already yielded remain available to the caller, but `stream.response` stays unavailable. Transport failures and provider error events also leave history unchanged. Custom `StreamParser` implementations must set `self.completed = True` on their terminal event, or override `finish()` to validate completion according to their protocol.
 
+### Requesting a service tier
+
+Pass `service_tier` to `chat()` or `stream()` to request a processing tier for one call:
+
+```python
+response = await model.chat("Summarize this report.", service_tier="priority")
+```
+
+`republic.ServiceTier` describes a latency and pricing hint, not a guarantee. It is independent of `reasoning_effort`: use `reasoning_effort` to ask the model to spend more or less effort reasoning, and `service_tier` to ask the provider how to serve the request. The service determines availability for a given model, deployment, or account and may reject a request for an unavailable tier.
+
+| Value | Meaning |
+| --- | --- |
+| `"auto"` | Explicitly let the service choose a tier, for example from project or deployment settings. |
+| `"default"` | Send no tier override, the same as omitting the option or passing `None`. |
+| `"flex"` | Request lower-cost processing that can be slower or have less available capacity. |
+| `"priority"` | Request lower-latency processing, typically at a higher price. |
+| `"ultrafast"` | Request a tier faster than Priority where offered; the service may fall back. |
+
+Unlike reasoning fields, which are encoded by the API format, tier support depends on the provider as well as the format. Republic sends the following values as top-level `service_tier`. Other combinations are silently ignored; Republic does not substitute a different tier.
+
+| Provider | Chat API formats | Forwarded values |
+| --- | --- | --- |
+| `openai` | [`chat`](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | `auto`, `flex`, `priority` |
+| `openai` | [`responses`](https://developers.openai.com/api/reference/resources/responses/methods/create) | `auto`, `flex`, `priority`, `ultrafast` |
+| `azure-openai` | `chat`, `responses` | `auto`, `flex`, `priority` |
+| `codex` | `responses` | `priority`, `ultrafast` |
+| `magpie`, `openrouter` | `chat`, `responses` | `auto`, `flex`, `priority`, `ultrafast` |
+| `openrouter` | [`messages`](https://openrouter.ai/docs/guides/features/service-tiers#using-service-tiers) | `flex`, `priority`, `ultrafast` |
+| `anthropic` | `messages` | `auto` |
+
+An explicit `extra_body["service_tier"]` always wins, including on endpoints such as `OpenAICompatible` that do not map the hint. Use it to send a provider-native value verbatim, such as `"default"` on Azure OpenAI to override a deployment's Priority tier with Standard.
+
+- The ChatGPT subscription endpoint used by `codex` [rejects `flex`](https://github.com/yetone/magpie/issues/7793). For Flex on the public OpenAI API, use `openai` instead.
+- Magpie reads `service_tier` on Chat Completions and Responses; the tier it actually serves depends on its upstream route. Its Messages parser reads `speed` for Fast Mode instead.
+- Anthropic's `standard_only` and its separate Fast Mode (`speed: "fast"`) are native controls you can pass via `extra_body`. Republic does not translate `priority` or `ultrafast` to Fast Mode.
+
 ### Initialization
 
 ```python

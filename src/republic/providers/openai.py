@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import MappingProxyType
 from typing import ClassVar
 
 from republic.formats._base import ApiFormat, ChatRequest, HttpRequest
@@ -13,30 +14,32 @@ class OpenAI(Provider):
     name = "openai"
     DEFAULT_API_BASE = "https://api.openai.com/v1"
     SUPPORTED_API_FORMATS = ("responses", "chat", "embeddings", "images")
+    _SERVICE_TIERS = MappingProxyType({
+        "chat": ("auto", "flex", "priority"),
+        "responses": ("auto", "flex", "priority", "ultrafast"),
+    })
 
     def _prepare_request(
         self, api_format: ApiFormat, chat_request: ChatRequest, http_request: HttpRequest
     ) -> HttpRequest:
         if api_format.name not in {"chat", "responses"}:
             return http_request
+        body = http_request.body
+        fields = {}
         retention = chat_request.options.get("cache_retention")
-        if retention == "none":
-            return http_request
-        body = dict(http_request.body)
-        changed = False
-        if (session_id := chat_request.options.get("session_id")) and "prompt_cache_key" not in body:
-            body["prompt_cache_key"] = session_id
-            changed = True
+        session_id = chat_request.options.get("session_id")
+        if retention != "none" and session_id and "prompt_cache_key" not in body:
+            fields["prompt_cache_key"] = session_id
         if retention == "long" and "prompt_cache_retention" not in body:
-            body["prompt_cache_retention"] = "24h"
-            changed = True
-        return replace(http_request, body=body) if changed else http_request
+            fields["prompt_cache_retention"] = "24h"
+        return replace(http_request, body={**body, **fields}) if fields else http_request
 
 
 class OpenAICompatible(OpenAI):
     name = "openai-compatible"
     # Most OpenAI-compatible providers only support the chat format.
     SUPPORTED_API_FORMATS = ("chat",)
+    _SERVICE_TIERS = MappingProxyType({})
     CHAT_FORMAT: ClassVar[ChatFormat] = ChatFormat()
     """The chat format used for every model; set a subclass for a service's dialect."""
 

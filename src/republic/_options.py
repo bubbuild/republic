@@ -12,6 +12,9 @@ ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "
 CacheRetention = Literal["none", "short", "long"]
 """Prompt cache retention hint: disable explicit caching, keep short/default TTL, or request extended TTL."""
 
+ServiceTier = Literal["auto", "default", "flex", "priority", "ultrafast"]
+"""Service tier hint for latency and pricing. Providers accept different subsets."""
+
 ToolChoice = Literal["auto", "none", "required"] | Tool
 """Let the model decide, forbid tools, require some tool, or require the given tool."""
 
@@ -20,7 +23,8 @@ class ChatOptions(TypedDict, total=False):
     """Generation options shared by chat requests.
 
     Each API format maps them to its own fields and raises
-    :class:`~republic.errors.UnsupportedFeatureError` for options it cannot express.
+    :class:`~republic.errors.UnsupportedFeatureError` for unsupported options,
+    except for advisory hints, which are ignored where unavailable.
     Use ``extra_body`` for anything provider-specific; it is merged last.
     """
 
@@ -43,6 +47,8 @@ class ChatOptions(TypedDict, total=False):
     """Stable conversation identifier for prompt cache keys and gateway routing affinity."""
     cache_retention: CacheRetention
     """Prompt cache retention hint; advisory and ignored where the endpoint has no matching control."""
+    service_tier: ServiceTier | None
+    """Advisory service tier hint; ``"default"`` and ``None`` leave the tier to the endpoint."""
     extra_body: Mapping[str, Any]
 
 
