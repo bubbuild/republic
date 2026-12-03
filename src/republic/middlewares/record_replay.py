@@ -10,7 +10,7 @@ import time
 from collections import defaultdict, deque
 from collections.abc import AsyncGenerator, Callable, Collection, Mapping
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Literal, NoReturn
 
@@ -25,7 +25,14 @@ from republic._response import (
     TokenUsage,
 )
 from republic.decisions import ChoiceAnswer, DecisionResponse, NoulAnswer, ScoreAnswer
-from republic.errors import APIConnectionError, APIResponseError, APIStatusError, APITimeoutError, StreamIncompleteError
+from republic.errors import (
+    APIConnectionError,
+    APIResponseError,
+    APIStatusError,
+    APITimeoutError,
+    StreamIncompleteError,
+    request_id,
+)
 from republic.events import (
     BuiltinToolCallReady,
     CallEvent,
@@ -156,7 +163,7 @@ class RecordReplayMiddleware:
 
         key = (call.provider, call.operation, call.model, None if self._key_fn is None else self._key_fn(call))
         if (entry := self._take(key)) is not None:
-            async for event in self._replay(entry):
+            async for event in self._replay(call, entry):
                 yield event
             return
 
@@ -167,17 +174,17 @@ class RecordReplayMiddleware:
             try:
                 event = await anext(stream)
             except StopAsyncIteration:
-                self._store(key, events)
+                self._store(call, key, events)
                 return
             except _API_ERRORS as error:
                 if self._record_errors:
                     dt = max(0.0, self._clock() - previous)
-                    self._store(key, events, {"dt": dt, "error": self._encode_error(error)})
+                    self._store(call, key, events, {"dt": dt, "error": self._encode_error(error)})
                 raise
             if self._record_retries or not isinstance(event, Retry):
                 now = self._clock()
                 # The consumer and the scrubber can both mutate nested payloads.
-                encoded = deepcopy(self._encode_event(event))
+                encoded = deepcopy(self._encode_call_event(call, event))
                 events.append({"dt": max(0.0, now - previous), "event": encoded})
                 previous = now
             yield event
@@ -198,7 +205,7 @@ class RecordReplayMiddleware:
         self._remaining -= 1
         return queue.popleft()
 
-    def _store(self, key: _MatchKey, events: list[_Object], error: _Object | None = None) -> None:
+    def _store(self, call: Call, key: _MatchKey, events: list[_Object], error: _Object | None = None) -> None:
         provider, operation, model, custom_key = key
         entry = {
             "version": 1,
@@ -209,6 +216,8 @@ class RecordReplayMiddleware:
             "events": events,
             "error": error,
         }
+        if call._stream_state is not None and (headers := call._stream_state.headers) is not None:
+            entry["stream_headers"] = self._headers(headers)
         if self._scrubber is not None:
             entry = self._scrubber(entry)
         # A JSON round trip keeps memory and file replay identical and snapshots mutable fields.
@@ -225,20 +234,30 @@ class RecordReplayMiddleware:
         self._entries.append(snapshot)
         self._recorded_count += 1
 
-    async def _replay(self, entry: _Object) -> AsyncGenerator[CallEvent, None]:
+    async def _replay(self, call: Call, entry: _Object) -> AsyncGenerator[CallEvent, None]:
         # Decoding can expose mutable application data; don't let replay edit the cassette.
         entry = deepcopy(entry)
-        try:
-            for item in entry["events"]:
+        headers = _recorded_stream_headers(entry) if call._stream_state is not None else None
+        for item in entry["events"]:
+            try:
                 await self._wait(item["dt"])
-                yield _decode_event(item["event"])
-            terminal = entry["error"]
-            if terminal is None:
-                return
+                event = _decode_event(item["event"])
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise ReplayError(f"Cannot decode recording for {_entry_key(entry)!r}: {exc}") from exc
+            if call._stream_state is not None and headers is not None and not isinstance(event, Retry):
+                call._stream_state.headers = headers
+            if call._finish_chat is not None and isinstance(event, Completed) and isinstance(event.response, Response):
+                event = Completed(await call._finish_chat(event.response))
+            yield event
+        if (terminal := entry["error"]) is None:
+            return
+        try:
             await self._wait(terminal["dt"])
             error = _decode_error(terminal["error"], generic=False)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ReplayError(f"Cannot decode recording for {_entry_key(entry)!r}: {exc}") from exc
+        if call._stream_state is not None and headers is not None:
+            call._stream_state.headers = headers
         raise error
 
     async def _wait(self, dt: float) -> None:
@@ -253,11 +272,22 @@ class RecordReplayMiddleware:
     def _encode_error(self, error: Exception) -> _Object:
         for cls in _API_ERRORS:
             if isinstance(error, cls):
-                payload = {"type": cls.__name__, "message": str(error), "headers": self._headers(error.headers)}
+                payload = {
+                    "type": cls.__name__,
+                    "message": str(error),
+                    "headers": self._headers(error.headers),
+                    "after_response": error._after_response,
+                }
                 if isinstance(error, APIStatusError):
                     payload.update(status_code=error.status_code, body=error.body)
                 return payload
         return {"type": "exception", "name": type(error).__name__, "message": str(error)}
+
+    def _encode_call_event(self, call: Call, event: CallEvent) -> _Object:
+        if call._finish_chat is not None and isinstance(event, Completed) and isinstance(event.response, Response):
+            # Replay validates the recorded message with the current call's schema.
+            event = Completed(replace(event.response, output=None))
+        return self._encode_event(event)
 
     def _encode_event(self, event: CallEvent) -> _Object:
         match event:
@@ -292,9 +322,9 @@ class RecordReplayMiddleware:
             raise ReplayError(f"Unsupported completed response: {type(response).__name__}")
         common = {
             "token_usage": asdict(response.token_usage),
-            "request_id": response.request_id,
             "headers": self._headers(response.headers),
         }
+        common["request_id"] = request_id(common["headers"])
         if isinstance(response, Response):
             return {
                 "type": "response",
@@ -334,6 +364,20 @@ def _entry_key(entry: _Object) -> _MatchKey:
     return entry["provider"], entry["operation"], entry["model"], entry["key"]
 
 
+def _recorded_stream_headers(entry: _Object) -> dict[str, str] | None:
+    if "stream_headers" in entry:
+        return entry["stream_headers"]
+    # Earlier v1 recordings only carried headers on the completion or error.
+    for item in reversed(entry["events"]):
+        event = item["event"]
+        if event.get("type") == "completed" and isinstance(response := event.get("response"), dict):
+            return response.get("headers")
+    terminal = entry["error"]
+    if terminal is not None and any(item["event"].get("type") != "retry" for item in entry["events"]):
+        return terminal["error"].get("headers")
+    return None
+
+
 def _validate_entry(entry: Any) -> None:
     if not isinstance(entry, dict):
         raise TypeError("Expected a cassette entry object")
@@ -345,6 +389,10 @@ def _validate_entry(entry: Any) -> None:
         raise TypeError("Recording provider and operation must be strings")
     if (model is not None and not isinstance(model, str)) or (key is not None and not isinstance(key, str)):
         raise ValueError("Recording model and key must be strings or null")
+    if "stream_headers" in entry:
+        headers = entry["stream_headers"]
+        if not isinstance(headers, dict) or any(not isinstance(value, str) for value in headers.values()):
+            raise TypeError("Recording stream_headers must be an object of strings")
     events = entry["events"]
     if not isinstance(events, list):
         raise TypeError("Recording events must be a list")
@@ -417,7 +465,9 @@ def _decode_error(data: _Object, *, generic: bool) -> Exception:
     if kind == "APIStatusError":
         return APIStatusError(data["status_code"], data["body"], headers=data["headers"])
     if kind in _API_ERROR_TYPES:
-        return _API_ERROR_TYPES[kind](data["message"], headers=data["headers"])
+        return _API_ERROR_TYPES[kind](
+            data["message"], headers=data["headers"], after_response=data.get("after_response", False)
+        )
     raise ValueError(f"Unknown recorded error type: {kind!r}")
 
 

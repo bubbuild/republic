@@ -5,7 +5,7 @@ import json
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date
 from functools import partial
 from pathlib import Path
@@ -51,12 +51,14 @@ from republic.events import (
     ToolCallReady,
     UsageDelta,
 )
+from republic.history import InMemoryHistory
 from republic.middlewares import (
     DEFAULT_SCRUBBED_HEADERS,
     MiddlewareError,
     RecordReplayMiddleware,
     RecordReplayMode,
     ReplayError,
+    RetryMiddleware,
     record_replay,
 )
 from republic.providers import Call
@@ -231,6 +233,97 @@ async def test_public_model_replays_without_http(tmp_path: Path, streaming: bool
     live = await run(recorder, httpx2.MockTransport(lambda request: reply(streaming=streaming)))
     replay = RecordReplayMiddleware(path, mode="replay")
     assert await run(replay, httpx2.MockTransport(forbidden_request)) == live
+    replay.assert_exhausted()
+
+
+@dataclass
+class Inventory:
+    passed: int
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_public_replay_validates_output_and_writes_history(tmp_path: Path, streaming: bool) -> None:
+    path = tmp_path / "inventory.jsonl"
+    prompt = "Report that seven demo items passed inspection."
+
+    async def run(middleware: RecordReplayMiddleware, transport: httpx2.MockTransport, *, live: bool) -> None:
+        history = InMemoryHistory()
+        async with httpx2.AsyncClient(transport=transport) as client:
+            model = republic.get_model(
+                "openai:test", api_format="chat", http_client=client, history=history, middlewares=[middleware]
+            )
+            if streaming:
+                async with model.stream(prompt, output_schema=Inventory) as stream:
+                    assert stream.request_id == "req_1"
+                    assert ("authorization" in stream.headers) == live
+                    events = [event async for event in stream]
+                completed = events[-1]
+                assert isinstance(completed, Completed)
+                assert completed.response is stream.response
+                response = stream.response
+            else:
+                response = await model.chat(prompt, output_schema=Inventory)
+            assert isinstance(response.output, Inventory)
+            assert response.output.passed == 7
+        assert await history.read() == [republic.user(prompt), response.message]
+
+    response = reply('{"passed":7}', streaming=streaming)
+    response.headers["authorization"] = "secret-unpublished"
+    recording = RecordReplayMiddleware(path, mode="record")
+    await run(recording, httpx2.MockTransport(lambda request: response), live=True)
+    assert "secret-unpublished" not in path.read_text()
+    cassette = json.loads(path.read_text())
+    assert cassette["events"][-1]["event"]["response"]["output"] is None
+    replay = RecordReplayMiddleware(path, mode="replay")
+    await run(replay, httpx2.MockTransport(forbidden_request), live=False)
+    replay.assert_exhausted()
+
+
+async def test_public_replay_keeps_partial_events_before_truncation(tmp_path: Path) -> None:
+    path = tmp_path / "truncated.jsonl"
+    recording = RecordReplayMiddleware(path, mode="record")
+
+    async def run(middleware: RecordReplayMiddleware, transport: httpx2.MockTransport) -> list[CallEvent]:
+        async with httpx2.AsyncClient(transport=transport) as client:
+            history = InMemoryHistory()
+            model = republic.get_model(
+                "openai:test", api_format="chat", http_client=client, history=history, middlewares=[middleware]
+            )
+            events: list[CallEvent] = []
+            async with model.stream("Hi") as stream:
+                assert stream.request_id == "req_1"
+                with pytest.raises(StreamIncompleteError) as caught:
+                    async for event in stream:
+                        events.append(event)
+                assert caught.value.request_id == "req_1"
+            assert await history.read() == []
+            return events
+
+    live = await run(recording, httpx2.MockTransport(lambda request: reply("partial", streaming=True, complete=False)))
+    assert live[0] == TextDelta("partial")
+    replay = RecordReplayMiddleware(path, mode="replay")
+    assert await run(replay, httpx2.MockTransport(forbidden_request)) == live
+    replay.assert_exhausted()
+
+
+async def test_replayed_post_open_timeout_does_not_retry(tmp_path: Path) -> None:
+    path = tmp_path / "timeout.jsonl"
+    error = APITimeoutError("Timed out reading the stream", after_response=True)
+    recording = RecordReplayMiddleware(path, mode="record")
+    with pytest.raises(APITimeoutError):
+        await consume(recording, Call("openai", "stream", "test", lambda: scripted(error=error)))
+
+    replay = RecordReplayMiddleware(path, mode="replay")
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(forbidden_request)) as client:
+        model = republic.get_model(
+            "openai:test",
+            api_format="chat",
+            http_client=client,
+            middlewares=[RetryMiddleware(max_retries=1, retry_delay=0), replay],
+        )
+        with pytest.raises(APITimeoutError, match="reading the stream"):
+            async with model.stream("Hi"):
+                pytest.fail("Expected the recorded error before the first event")
     replay.assert_exhausted()
 
 

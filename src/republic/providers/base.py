@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType, TracebackType
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar
 
 import httpx2
 
-from republic._response import ModelInfo
+from republic._response import ModelInfo, Response
 from republic.auth import Auth, HeaderAuth
 from republic.errors import (
     APIConnectionError,
@@ -45,6 +45,11 @@ DEFAULT_TIMEOUT = httpx2.Timeout(600, connect=10)
 _FormatT = TypeVar("_FormatT", bound=ApiFormat)
 
 
+@dataclass
+class _StreamState:
+    headers: Mapping[str, str] | None = None
+
+
 @dataclass(frozen=True)
 class Call:
     """The public call a middleware wraps."""
@@ -61,6 +66,11 @@ class Call:
     Errors are raised from the iteration.
     """
 
+    _finish_chat: Callable[[Response[Any]], Awaitable[Response[Any]]] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+    _stream_state: _StreamState | None = field(default=None, kw_only=True, repr=False, compare=False)
+
 
 Middleware: TypeAlias = Callable[[Call], AsyncGenerator[CallEvent, None]]
 """An async generator function that iterates ``call.stream()`` and yields the events passed on."""
@@ -74,9 +84,7 @@ class HttpStream:
 
 def _wrap_layer(
     middleware: Middleware,
-    provider: str,
-    operation: str,
-    model: str | None,
+    call: Call,
     inner: Callable[[], AsyncGenerator[CallEvent, None]],
 ) -> Callable[[], AsyncGenerator[CallEvent, None]]:
     async def run() -> AsyncGenerator[CallEvent, None]:
@@ -87,7 +95,7 @@ def _wrap_layer(
             opened.append(events)
             return events
 
-        gen = middleware(Call(provider, operation, model, open_inner))
+        gen = middleware(replace(call, stream=open_inner))
         try:
             async for event in gen:
                 yield event
@@ -116,7 +124,7 @@ class MiddlewareStack:
         """
         current = call.stream
         for middleware in reversed(self.middlewares):
-            current = _wrap_layer(middleware, call.provider, call.operation, call.model, current)
+            current = _wrap_layer(middleware, call, current)
         return current()
 
     async def run(self, call: Call) -> Any:
