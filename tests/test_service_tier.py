@@ -47,6 +47,7 @@ def make_model(service: FakeService, provider: type[Provider], api_format: ApiFo
         (Codex, "responses", ("flex", "priority", "ultrafast")),
         (OpenAI, "chat", ("auto", "flex", "priority")),
         (OpenAI, "responses", ("auto", "flex", "priority", "ultrafast")),
+        (AzureOpenAI, "chat", ("auto", "flex", "priority")),
         (AzureOpenAI, "responses", ("auto", "flex", "priority")),
         (OpenAICompatible, "chat", ()),
         (Magpie, "chat", ("auto", "flex", "priority", "ultrafast")),
@@ -107,12 +108,15 @@ async def test_stream_service_tier_does_not_carry_over_to_later_calls(service: F
     service.reply_json(CHAT_REPLY)
     model = OpenAI(api_key="key", api_format="chat", http_client=service.client()).get_model("test-model")
 
-    async with model.stream("Hi", service_tier="priority", session_id="sess-1", cache_retention="long") as stream:
+    async with model.stream(
+        "Hi", reasoning_effort="low", service_tier="priority", session_id="sess-1", cache_retention="long"
+    ) as stream:
         async for _ in stream:
             pass
     await model.chat("Hi")
 
     assert service.body(0)["service_tier"] == "priority"
+    assert service.body(0)["reasoning_effort"] == "low"
     assert service.body(0)["prompt_cache_key"] == "sess-1"
     assert service.body(0)["prompt_cache_retention"] == "24h"
     assert "service_tier" not in service.body(1)

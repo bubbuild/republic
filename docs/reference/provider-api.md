@@ -38,7 +38,7 @@ Pass `service_tier` to `chat()` or `stream()` to request a processing tier for o
 response = await model.chat("Summarize this report.", service_tier="priority")
 ```
 
-`republic.ServiceTier` describes a latency and pricing hint, not a guarantee. The service determines availability for a given model and account.
+`republic.ServiceTier` describes a latency and pricing hint, not a guarantee. It is independent of `reasoning_effort`: use `reasoning_effort` to ask the model to spend more or less effort reasoning, and `service_tier` to ask the provider how to serve the request. The service determines availability for a given model and account.
 
 | Value | Meaning |
 | --- | --- |
@@ -48,7 +48,7 @@ response = await model.chat("Summarize this report.", service_tier="priority")
 | `"priority"` | Request lower-latency processing, typically at a higher price. |
 | `"ultrafast"` | Request a tier faster than Priority where offered; the service may fall back. |
 
-Republic sends the following values as top-level `service_tier`. Other provider, format, and value combinations are silently ignored.
+Unlike reasoning fields, which are encoded by the API format, tier support depends on the provider as well as the format. Republic sends the following values as top-level `service_tier`. Other combinations are silently ignored; Republic does not substitute a different tier.
 
 | Provider | Chat API formats | Forwarded values |
 | --- | --- | --- |

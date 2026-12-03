@@ -13,6 +13,7 @@ from collections.abc import AsyncGenerator, Generator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Self, Unpack
 
 import httpx2
@@ -156,6 +157,7 @@ class Codex(Provider):
     name = "codex"
     DEFAULT_API_BASE = "https://chatgpt.com/backend-api/codex"
     SUPPORTED_API_FORMATS = ("responses",)
+    _SERVICE_TIERS = MappingProxyType({"responses": ("flex", "priority", "ultrafast")})
 
     def __init__(self, **options: Unpack[ProviderOptions]) -> None:
         super().__init__(**options)
@@ -182,8 +184,6 @@ class Codex(Provider):
         body.update(stream=True, store=False)
         body.setdefault("instructions", "You are Codex.")
         body["include"] = list(dict.fromkeys([*body.get("include", []), "reasoning.encrypted_content"]))
-        if (tier := chat_request.options.get("service_tier")) in ("priority", "ultrafast", "flex"):
-            body.setdefault("service_tier", tier)
         headers = dict(http_request.headers)
         if session_id := chat_request.options.get("session_id"):
             headers.setdefault("session-id", session_id)

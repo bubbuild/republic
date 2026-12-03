@@ -7,8 +7,8 @@ import math
 import os
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
-from dataclasses import dataclass, field
-from types import TracebackType
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType, TracebackType
 from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar
 
 import httpx2
@@ -37,6 +37,7 @@ from republic.formats._sse import ServerSentEvent, iter_events
 
 if TYPE_CHECKING:
     from republic._models import ChatModel, DecisionModel, EmbeddingModel, ImageModel
+    from republic._options import ServiceTier
     from republic.history import HistoryProtocol
 
 DEFAULT_TIMEOUT = httpx2.Timeout(600, connect=10)
@@ -145,6 +146,9 @@ class Provider:
     """The API formats this provider speaks, in order of preference within each kind of model."""
     MODELS_PATH: ClassVar[str | None] = "/models"
     """Where the model list is served, relative to ``api_base``; ``None`` when the service has none."""
+
+    _SERVICE_TIERS: ClassVar[Mapping[str, tuple[ServiceTier, ...]]] = MappingProxyType({})
+    """Wire values accepted by this provider, keyed by chat API format name."""
 
     def __init__(
         self,
@@ -421,6 +425,20 @@ class Provider:
             self._http_client = httpx2.AsyncClient(timeout=self.timeout)
             self._client_loop = asyncio.get_running_loop()
         return self._http_client
+
+    def _prepare_chat_request(
+        self, api_format: ChatApiFormat, chat_request: ChatRequest, *, stream: bool
+    ) -> HttpRequest:
+        http_request = api_format.chat_request(chat_request, stream=stream)
+        tier = chat_request.options.get("service_tier")
+        if (
+            tier is not None
+            and tier != "default"
+            and tier in self._SERVICE_TIERS.get(api_format.name, ())
+            and "service_tier" not in http_request.body
+        ):
+            http_request = replace(http_request, body={**http_request.body, "service_tier": tier})
+        return self._prepare_request(api_format, chat_request, http_request)
 
     def _prepare_request(
         self, api_format: ApiFormat, chat_request: ChatRequest, http_request: HttpRequest
