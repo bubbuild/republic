@@ -38,7 +38,7 @@ Pass `service_tier` to `chat()` or `stream()` to request a processing tier for o
 response = await model.chat("Summarize this report.", service_tier="priority")
 ```
 
-`republic.ServiceTier` describes a latency and pricing hint, not a guarantee. It is independent of `reasoning_effort`: use `reasoning_effort` to ask the model to spend more or less effort reasoning, and `service_tier` to ask the provider how to serve the request. The service determines availability for a given model and account.
+`republic.ServiceTier` describes a latency and pricing hint, not a guarantee. It is independent of `reasoning_effort`: use `reasoning_effort` to ask the model to spend more or less effort reasoning, and `service_tier` to ask the provider how to serve the request. The service determines availability for a given model, deployment, or account and may reject a request for an unavailable tier.
 
 | Value | Meaning |
 | --- | --- |
@@ -52,17 +52,18 @@ Unlike reasoning fields, which are encoded by the API format, tier support depen
 
 | Provider | Chat API formats | Forwarded values |
 | --- | --- | --- |
-| `openai` | `chat` | `auto`, `flex`, `priority` |
-| `openai` | `responses` | `auto`, `flex`, `priority`, `ultrafast` |
+| `openai` | [`chat`](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | `auto`, `flex`, `priority` |
+| `openai` | [`responses`](https://developers.openai.com/api/reference/resources/responses/methods/create) | `auto`, `flex`, `priority`, `ultrafast` |
 | `azure-openai` | `chat`, `responses` | `auto`, `flex`, `priority` |
-| `codex` | `responses` | `flex`, `priority`, `ultrafast` |
+| `codex` | `responses` | `priority`, `ultrafast` |
 | `magpie`, `openrouter` | `chat`, `responses` | `auto`, `flex`, `priority`, `ultrafast` |
-| `openrouter` | `messages` | `flex`, `priority`, `ultrafast` |
 | `anthropic` | `messages` | `auto` |
 
-An explicit `extra_body["service_tier"]` always wins, including on endpoints such as `OpenAICompatible` that do not map the hint.
+An explicit `extra_body["service_tier"]` always wins, including on endpoints such as `OpenAICompatible` that do not map the hint. Use it to send a provider-native value verbatim, such as `"default"` on Azure OpenAI to override a deployment's Priority tier with Standard.
 
-Magpie uses `service_tier` for Chat Completions and Responses but not to route Messages requests. Anthropic's `standard_only` and its separate Fast Mode (`speed: "fast"`) are native controls you can pass via `extra_body`; Republic does not translate `priority` or `ultrafast` to Fast Mode.
+- The ChatGPT subscription endpoint used by `codex` [rejects `flex`](https://github.com/yetone/magpie/issues/7793). For Flex on the public OpenAI API, use `openai` instead.
+- Magpie reads `service_tier` on Chat Completions and Responses; the tier it actually serves depends on its upstream route. Its Messages parser reads `speed` for Fast Mode instead. [OpenRouter's Messages schema](https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message) declares `service_tier` as a string but does not document which values it accepts, so Republic does not map the typed hint there.
+- Anthropic's `standard_only` and its separate Fast Mode (`speed: "fast"`) are native controls you can pass via `extra_body`. Republic does not translate `priority` or `ultrafast` to Fast Mode.
 
 ### Initialization
 

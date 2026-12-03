@@ -44,7 +44,7 @@ def make_model(service: FakeService, provider: type[Provider], api_format: ApiFo
 @pytest.mark.parametrize(
     ("provider", "api_format", "supported"),
     [
-        (Codex, "responses", ("flex", "priority", "ultrafast")),
+        (Codex, "responses", ("priority", "ultrafast")),
         (OpenAI, "chat", ("auto", "flex", "priority")),
         (OpenAI, "responses", ("auto", "flex", "priority", "ultrafast")),
         (AzureOpenAI, "chat", ("auto", "flex", "priority")),
@@ -56,7 +56,7 @@ def make_model(service: FakeService, provider: type[Provider], api_format: ApiFo
         (Anthropic, "messages", ("auto",)),
         (OpenRouter, "chat", ("auto", "flex", "priority", "ultrafast")),
         (OpenRouter, "responses", ("auto", "flex", "priority", "ultrafast")),
-        (OpenRouter, "messages", ("flex", "priority", "ultrafast")),
+        (OpenRouter, "messages", ()),
         (Google, "gemini", ()),
     ],
 )
@@ -86,11 +86,12 @@ async def test_service_tier_mapping(
         (Codex, "responses", "priority", "default"),
         (OpenAI, "chat", "flex", None),
         (OpenAI, "responses", "ultrafast", "flex"),
+        (AzureOpenAI, "responses", "default", "default"),
         (OpenAICompatible, "chat", "priority", "custom-tier"),
         (Magpie, "responses", "ultrafast", "default"),
         (Anthropic, "messages", "auto", "standard_only"),
         (OpenRouter, "chat", "priority", "fast"),
-        (OpenRouter, "messages", "priority", "default"),
+        (OpenRouter, "messages", "ultrafast", "priority"),
     ],
 )
 async def test_extra_body_overrides_service_tier(

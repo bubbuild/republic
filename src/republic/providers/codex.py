@@ -157,7 +157,8 @@ class Codex(Provider):
     name = "codex"
     DEFAULT_API_BASE = "https://chatgpt.com/backend-api/codex"
     SUPPORTED_API_FORMATS = ("responses",)
-    _SERVICE_TIERS = MappingProxyType({"responses": ("flex", "priority", "ultrafast")})
+    # The ChatGPT subscription backend rejects Flex, which is a public OpenAI API tier.
+    _SERVICE_TIERS = MappingProxyType({"responses": ("priority", "ultrafast")})
 
     def __init__(self, **options: Unpack[ProviderOptions]) -> None:
         super().__init__(**options)
