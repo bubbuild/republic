@@ -26,7 +26,7 @@ from republic._content import (
     video,
 )
 from republic._models import ChatModel, DecisionModel, EmbeddingModel, ImageModel, Stream
-from republic._options import CacheRetention, ChatOptions, ImageOptions, ReasoningEffort, ToolChoice
+from republic._options import CacheRetention, ChatOptions, ImageOptions, ReasoningEffort, ServiceTier, ToolChoice
 from republic._registry import (
     all_providers,
     get_decision_model,
@@ -70,6 +70,7 @@ __all__ = [
     "Reasoning",
     "ReasoningEffort",
     "Response",
+    "ServiceTier",
     "Stream",
     "Text",
     "TokenUsage",

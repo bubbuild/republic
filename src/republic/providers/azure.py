@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Unpack
 
 from republic.auth import Auth, HeaderAuth
@@ -24,6 +25,11 @@ class AzureOpenAI(OpenAI):
 
     name = "azure-openai"
     DEFAULT_API_BASE = ""
+    # Azure documents Flex and Priority, but not Ultrafast.
+    _SERVICE_TIERS = MappingProxyType({
+        "chat": ("auto", "flex", "priority"),
+        "responses": ("auto", "flex", "priority"),
+    })
 
     def __init__(self, *, resource: str | None = None, **options: Unpack[ProviderOptions]) -> None:
         if resource and not options.get("api_base"):

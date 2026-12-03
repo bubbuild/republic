@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import Any
 
 from republic.auth import Auth, HeaderAuth
@@ -11,6 +12,8 @@ class Anthropic(Provider):
     name = "anthropic"
     DEFAULT_API_BASE = "https://api.anthropic.com/v1"
     SUPPORTED_API_FORMATS = ("messages",)
+    # Messages also accepts the provider-specific standard_only tier; speed is a separate control.
+    _SERVICE_TIERS = MappingProxyType({"messages": ("auto",)})
 
     def _api_key_auth(self, api_key: str) -> Auth:
         return HeaderAuth("x-api-key", api_key)

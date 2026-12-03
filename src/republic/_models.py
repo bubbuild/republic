@@ -94,9 +94,7 @@ class ChatModel:
         new_messages = to_messages(prompt)
         adapter = _adapter(output_schema)
         chat_request = await self._request(new_messages, options, adapter)
-        request = self.provider._prepare_request(
-            self.api_format, chat_request, self.api_format.chat_request(chat_request, stream=False)
-        )
+        request = self.provider._prepare_chat_request(self.api_format, chat_request, stream=False)
         response = await self.provider._post(self.api_format, request)
         with _response_errors(response.headers):
             builder = ResponseBuilder()
@@ -221,9 +219,7 @@ class Stream(Generic[OutputT]):
         model = self._model
         api_format = model.api_format
         chat_request = await model._request(self._new_messages, self._options, self._adapter)
-        request = model.provider._prepare_request(
-            api_format, chat_request, api_format.chat_request(chat_request, stream=True)
-        )
+        request = model.provider._prepare_chat_request(api_format, chat_request, stream=True)
         async with AsyncExitStack() as http:
             item = await http.enter_async_context(model.provider._stream(api_format, request))
             self.headers = item.headers
