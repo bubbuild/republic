@@ -56,7 +56,7 @@ def make_model(service: FakeService, provider: type[Provider], api_format: ApiFo
         (Anthropic, "messages", ("auto",)),
         (OpenRouter, "chat", ("auto", "flex", "priority", "ultrafast")),
         (OpenRouter, "responses", ("auto", "flex", "priority", "ultrafast")),
-        (OpenRouter, "messages", ()),
+        (OpenRouter, "messages", ("flex", "priority", "ultrafast")),
         (Google, "gemini", ()),
     ],
 )

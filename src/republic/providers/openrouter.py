@@ -101,10 +101,11 @@ class OpenRouter(Provider):
     # OpenRouter routes every API format to any model it serves, and also hosts
     # System One decision models such as TypeSafe's Jev.
     SUPPORTED_API_FORMATS = ("responses", "messages", "chat", "embeddings", "system_one")
-    # The Messages schema declares the field but does not document its accepted values.
+    # The Service Tiers guide also documents tier selection on Messages.
     _SERVICE_TIERS = MappingProxyType({
         "chat": ("auto", "flex", "priority", "ultrafast"),
         "responses": ("auto", "flex", "priority", "ultrafast"),
+        "messages": ("flex", "priority", "ultrafast"),
     })
 
     def _prepare_request(

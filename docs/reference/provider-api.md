@@ -57,12 +57,13 @@ Unlike reasoning fields, which are encoded by the API format, tier support depen
 | `azure-openai` | `chat`, `responses` | `auto`, `flex`, `priority` |
 | `codex` | `responses` | `priority`, `ultrafast` |
 | `magpie`, `openrouter` | `chat`, `responses` | `auto`, `flex`, `priority`, `ultrafast` |
+| `openrouter` | [`messages`](https://openrouter.ai/docs/guides/features/service-tiers#using-service-tiers) | `flex`, `priority`, `ultrafast` |
 | `anthropic` | `messages` | `auto` |
 
 An explicit `extra_body["service_tier"]` always wins, including on endpoints such as `OpenAICompatible` that do not map the hint. Use it to send a provider-native value verbatim, such as `"default"` on Azure OpenAI to override a deployment's Priority tier with Standard.
 
 - The ChatGPT subscription endpoint used by `codex` [rejects `flex`](https://github.com/yetone/magpie/issues/7793). For Flex on the public OpenAI API, use `openai` instead.
-- Magpie reads `service_tier` on Chat Completions and Responses; the tier it actually serves depends on its upstream route. Its Messages parser reads `speed` for Fast Mode instead. [OpenRouter's Messages schema](https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message) declares `service_tier` as a string but does not document which values it accepts, so Republic does not map the typed hint there.
+- Magpie reads `service_tier` on Chat Completions and Responses; the tier it actually serves depends on its upstream route. Its Messages parser reads `speed` for Fast Mode instead.
 - Anthropic's `standard_only` and its separate Fast Mode (`speed: "fast"`) are native controls you can pass via `extra_body`. Republic does not translate `priority` or `ultrafast` to Fast Mode.
 
 ### Initialization
