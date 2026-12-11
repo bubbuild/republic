@@ -8,11 +8,14 @@ from collections.abc import Collection, Mapping
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
+from republic.events import CallEvent, Retry, UsageDelta
+
 if TYPE_CHECKING:
     from republic.providers import Call
 
 __all__ = [
     "applies_to",
+    "is_output_event",
     "normalize_operations",
     "parse_retry_after",
 ]
@@ -30,6 +33,11 @@ def normalize_operations(operations: Collection[str] | None) -> frozenset[str] |
 def applies_to(operations: frozenset[str] | None, call: Call) -> bool:
     """Return True when a middleware configured for ``operations`` applies to ``call``."""
     return operations is None or call.operation in operations
+
+
+def is_output_event(event: CallEvent) -> bool:
+    """Return True for meaningful model output or completion events, ignoring retries and usage-only updates."""
+    return not isinstance(event, (Retry, UsageDelta))
 
 
 def parse_retry_after(headers: Mapping[str, str], *, now: float | None = None) -> float | None:
