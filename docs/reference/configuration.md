@@ -168,6 +168,8 @@ The request is not sent until a middleware first iterates `call.stream()`. Enter
 
 For a complete middleware, see [Limit concurrent calls](../guides/concurrency-limit.md).
 
+`republic.middlewares.LoggingMiddleware` and `republic.middlewares.OTelMiddleware` (optional extra `republic[otel]`) record metadata-only call timing, TTFT, retries, token usage, and terminal outcomes via stdlib logging or OpenTelemetry GenAI spans and metrics.
+
 ## Response diagnostics
 
 Chat, embedding and decision responses expose `request_id` and `headers`. Header names are lowercase. The request ID comes from `x-request-id`, `request-id` or `x-goog-request-id`, when present, and is separate from the generated response's `id`.
