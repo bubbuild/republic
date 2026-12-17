@@ -8,14 +8,26 @@ from collections.abc import Collection, Mapping
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
+from republic.errors import RepublicError
+
 if TYPE_CHECKING:
     from republic.providers import Call
 
 __all__ = [
+    "MiddlewareError",
+    "ReplayError",
     "applies_to",
     "normalize_operations",
     "parse_retry_after",
 ]
+
+
+class MiddlewareError(RepublicError):
+    """Base class for local rejections raised by a middleware."""
+
+
+class ReplayError(MiddlewareError):
+    """Raised when a replay middleware cannot match or decode a recorded call."""
 
 
 def normalize_operations(operations: Collection[str] | None) -> frozenset[str] | None:

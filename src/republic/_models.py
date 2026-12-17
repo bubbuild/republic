@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import replace
+from functools import partial
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, Unpack, overload
 
@@ -26,7 +27,7 @@ from republic.formats._base import (
     deep_merge,
     normalize,
 )
-from republic.providers.base import Call
+from republic.providers.base import Call, _StreamState
 
 if TYPE_CHECKING:
     from republic.formats._base import ApiFormat
@@ -79,20 +80,21 @@ class ChatModel:
         the other options.
         """
         chat_options = ChatOptions(**options)
+        new_messages = to_messages(prompt)
+        adapter = _adapter(output_schema)
         return await self.provider._middleware_stack.run(
             Call(
                 self.provider.name,
                 "chat",
                 self.name,
-                lambda: self._chat(prompt, output_schema, chat_options),
+                lambda: self._chat(new_messages, adapter, chat_options),
+                _finish_chat=partial(self._finish, new_messages, adapter),
             )
         )
 
     async def _chat(
-        self, prompt: Input, output_schema: type[Any] | None, options: ChatOptions
+        self, new_messages: list[Message], adapter: pydantic.TypeAdapter[Any] | None, options: ChatOptions
     ) -> AsyncGenerator[CallEvent, None]:
-        new_messages = to_messages(prompt)
-        adapter = _adapter(output_schema)
         chat_request = await self._request(new_messages, options, adapter)
         request = self.provider._prepare_chat_request(self.api_format, chat_request, stream=False)
         response = await self.provider._post(self.api_format, request)
@@ -100,7 +102,7 @@ class ChatModel:
             builder = ResponseBuilder()
             for delta in self.api_format.parse_chat(response.json()):
                 builder.add(delta)
-            result = await self._finish(new_messages, builder, adapter, headers=response.headers)
+            result = await self._finish(new_messages, adapter, _chat_response(builder, response.headers))
         yield Completed(result)
 
     @overload
@@ -134,12 +136,9 @@ class ChatModel:
     async def _finish(
         self,
         new_messages: list[Message],
-        builder: ResponseBuilder,
         adapter: pydantic.TypeAdapter[Any] | None,
-        *,
-        headers: Mapping[str, str],
+        response: Response[Any],
     ) -> Response[Any]:
-        response = replace(builder.response(), headers=dict(headers), request_id=request_id(headers))
         if adapter is not None and response.refusal is None:
             response = replace(response, output=adapter.validate_json(response.text))
         if self.history is not None:
@@ -168,21 +167,37 @@ class Stream(Generic[OutputT]):
         self._operation = "stream"
         self._events: AsyncGenerator[CallEvent, None] | None = None
         self._received: list[CallEvent] = []
-        self._opened = False
+        self._state = _StreamState()
         self._iterated = False
         self._response: Response[OutputT] | None = None
-        self.headers: Mapping[str, str] = {}
-        self.request_id: str | None = None
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        return self._state.headers if self._state.headers is not None else {}
+
+    @property
+    def request_id(self) -> str | None:
+        return request_id(self.headers)
 
     async def __aenter__(self) -> Self:
         provider = self._model.provider
         self._events = provider._middleware_stack.wrap(
-            Call(provider.name, self._operation, self._model.name, self._source)
+            Call(
+                provider.name,
+                self._operation,
+                self._model.name,
+                self._source,
+                _finish_chat=partial(self._model._finish, self._new_messages, self._adapter),
+                _stream_state=self._state,
+            )
         )
         try:
-            # Open the HTTP stream now, so its headers are available once entered.
-            while not self._opened:
-                self._received.append(await anext(self._events))
+            # Prime one event so both live and synthetic streams can be consumed lazily.
+            while True:
+                event = await anext(self._events)
+                if not isinstance(event, Retry):
+                    self._received.append(event)
+                    break
         except StopAsyncIteration:
             pass
         except BaseException:
@@ -222,9 +237,7 @@ class Stream(Generic[OutputT]):
         request = model.provider._prepare_chat_request(api_format, chat_request, stream=True)
         async with AsyncExitStack() as http:
             item = await http.enter_async_context(model.provider._stream(api_format, request))
-            self.headers = item.headers
-            self.request_id = request_id(self.headers)
-            self._opened = True
+            self._state.headers = item.headers
             parser = api_format.stream_parser()
             builder = ResponseBuilder()
             with _response_errors(self.headers):
@@ -235,7 +248,7 @@ class Stream(Generic[OutputT]):
                 parser.finish()
                 for public_event in builder.release_tool_calls():
                     yield public_event
-                response = await model._finish(self._new_messages, builder, self._adapter, headers=self.headers)
+                response = await model._finish(self._new_messages, self._adapter, _chat_response(builder, item.headers))
             yield Completed(response)
 
     @property
@@ -399,6 +412,10 @@ async def _post(
         yield Completed(result)
 
     return await provider._middleware_stack.run(Call(provider.name, operation, model, events))
+
+
+def _chat_response(builder: ResponseBuilder, headers: Mapping[str, str]) -> Response[Any]:
+    return replace(builder.response(), headers=dict(headers), request_id=request_id(headers))
 
 
 @contextmanager
