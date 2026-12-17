@@ -168,6 +168,8 @@ The request is not sent until a middleware first iterates `call.stream()`. Enter
 
 For a complete middleware, see [Limit concurrent calls](../guides/concurrency-limit.md).
 
+`republic.middlewares.TimeoutMiddleware(total=..., first_output=..., idle=...)` adds logical-call deadlines (`total`) and stream first-output/idle stall timeouts (`first_output`, `idle`, ignoring `Retry` and `UsageDelta` events and consumer pauses), raising `errors.APITimeoutError` on expiry. Place it outside `RetryMiddleware` for a total deadline, or inside it for a per-attempt deadline.
+
 ## Response diagnostics
 
 Chat, embedding and decision responses expose `request_id` and `headers`. Header names are lowercase. The request ID comes from `x-request-id`, `request-id` or `x-goog-request-id`, when present, and is separate from the generated response's `id`.
