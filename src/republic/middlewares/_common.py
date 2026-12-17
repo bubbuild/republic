@@ -8,14 +8,30 @@ from collections.abc import Collection, Mapping
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
+from republic.errors import RepublicError
+
 if TYPE_CHECKING:
     from republic.providers import Call
 
 __all__ = [
+    "CircuitBreakerOpenError",
+    "MiddlewareError",
     "applies_to",
     "normalize_operations",
     "parse_retry_after",
 ]
+
+
+class MiddlewareError(RepublicError):
+    """Base class for local rejections raised by a middleware."""
+
+
+class CircuitBreakerOpenError(MiddlewareError):
+    """Raised when a circuit breaker is open and fast-failing calls."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 def normalize_operations(operations: Collection[str] | None) -> frozenset[str] | None:
