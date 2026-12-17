@@ -8,6 +8,7 @@ __all__ = [
     "APIStatusError",
     "APITimeoutError",
     "AuthenticationError",
+    "ConcurrencyLimitError",
     "ProviderNotFoundError",
     "RepublicError",
     "StreamIncompleteError",
@@ -23,6 +24,10 @@ class RepublicError(Exception):
 
 class AuthenticationError(RepublicError):
     """Raised when local credentials cannot be loaded or refreshed."""
+
+
+class ConcurrencyLimitError(RepublicError):
+    """Raised when a concurrency middleware rejects a call due to queue limit or wait timeout."""
 
 
 class ProviderNotFoundError(RepublicError, LookupError):
